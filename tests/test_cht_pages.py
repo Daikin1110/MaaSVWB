@@ -120,6 +120,56 @@ class ChtPageTests(unittest.TestCase):
             ("entry", "incomplete"), ("table", "incomplete")])
         self.assertEqual((page.park.points, page.park.keys, page.park.weekly_days_left), ((80, 100), 328, 2))
 
+    def test_plaza_menu_and_way_home(self) -> None:
+        header = [("訊息", 1025, 94), ("課題", 1131, 94), ("對戰", 1195, 162), ("綜合專區", 1195, 184), ("賽事", 1195, 270)]
+        plaza = self.read(header, lit=False)
+        self.assertEqual((plaza.page, plaza.button), ("park", (1131, 94)))
+        menu = self.read([("主頁面選單", 1045, 587), ("編輯牌組", 881, 676), ("購買卡包", 990, 673), ("其他選單", 1099, 673),
+                          ("返回", 1209, 665), ("主頁面", 1209, 682)], lit=False)
+        self.assertEqual((menu.page, menu.button), ("park_menu", (1209, 665)))
+        leave = self.read([*header, ("返回主頁面", 389, 113), ("是否要退出闇影詩章樂園", 640, 332),
+                           ("並返回主頁面？", 640, 367), ("取消", 517, 597), ("返回主頁面", 763, 597)], lit=False)
+        self.assertEqual((leave.page, leave.button), ("park_exit", (763, 597)))
+
+    def test_guild_chat_sends_only_a_verified_greeting(self) -> None:
+        channel = [("訊息", 126, 34), ("公會", 152, 95), ("測試公會（26）", 290, 95), ("管理好友", 335, 668)]
+        chat = [*channel, ("測試公會", 567, 105), ("請輸入訊息", 743, 654), ("送出", 1179, 654)]
+        empty = self.read([*channel, ("尚未選擇訊息", 869, 411)], lit=False)
+        self.assertEqual((empty.page, empty.status, empty.button), ("park_chat", "select", (152, 95)))
+        self.assertEqual(self.read(chat, lit=False, cues={"guild_selected", "picker_closed"}).status, "guild")
+        # Another sticker set is open. Without the greeting there is nothing to press.
+        picker = self.read(chat, lit=False, cues={"guild_selected", "picker_open"})
+        self.assertEqual((picker.status, picker.button), ("picker", None))
+
+    def test_public_spectating(self) -> None:
+        tabs = [("對戰綜合專區", 166, 34), ("快速遊玩", 104, 112), ("對戰空間", 103, 178), ("對戰紀錄", 100, 245)]
+        battles = self.read([*tabs, ("樂園課題", 890, 51), ("任務", 1141, 51), ("階級對戰", 290, 108), ("連勝制對戰", 859, 105),
+                             ("對戰", 648, 300)], lit=False)
+        self.assertEqual((battles.page, battles.button), ("park_battle_menu", (103, 178)))
+        listing = self.read([*tabs, ("對戰空間", 275, 97), ("選擇中的類別", 319, 150), ("ALL", 695, 150),
+                             ("篩選類別", 1124, 152), ("觀戰", 1100, 249), ("觀戰", 1100, 367)], lit=False)
+        self.assertEqual((listing.page, listing.button), ("park_spectators", (1100, 249)))
+        room = [("私人對戰", 155, 52), ("公開觀戰", 729, 57), ("室長觀戰", 894, 57), ("觀戰人數", 1062, 59), ("室長", 98, 119),
+                ("對戰中", 452, 118), ("對戰中", 826, 118), ("訪客", 1182, 118)]
+        ready = self.read([*room, ("準備觀戰", 641, 517)], lit=False)
+        self.assertEqual((ready.page, ready.status, ready.button), ("park_spectator_room", "ready", (641, 517)))
+        watching = self.read([("訪客", 1164, 305), ("回合", 1164, 339), ("PP", 1116, 208), ("10/10", 1190, 208),
+                              ("PP", 1125, 436), ("0/10", 1185, 436)], lit=False)
+        self.assertEqual(watching.page, "park_watching")
+        menu = self.read([("對戰選單", 640, 88), ("結束觀戰", 640, 150), ("設定", 640, 221), ("返回對戰", 640, 279)], lit=False)
+        self.assertEqual((menu.page, menu.button), ("park_spectator_menu", (640, 150)))
+        end = self.read([("結束觀戰", 640, 177), ("確定要結束觀戰嗎？", 640, 350), ("取消", 511, 537), ("結束", 768, 537)], lit=False)
+        self.assertEqual((end.page, end.button), ("park_spectator_end", (768, 537)))
+        leave = self.read([*room, ("退出對戰室", 640, 177), ("確定要退出對戰室嗎？", 640, 350), ("取消", 511, 537),
+                           ("退出", 768, 537)], lit=False)
+        self.assertEqual((leave.page, leave.button), ("park_room_exit", (768, 537)))
+
+    def test_daily_key_is_claimable_after_entry(self) -> None:
+        rows = [("課題", 126, 34), ("樂園課題", 103, 139), ("每週課題", 128, 203), ("每日課題", 1008, 203),
+                ("進度 1/1", 1005, 246), ("進入樂園", 989, 271), ("寶箱鑰匙1把", 1159, 334), ("領取", 1081, 368)]
+        page = self.read(rows, lit=False)
+        self.assertEqual((page.page, page.status, page.button), ("park_tasks", "claimable", (1081, 368)))
+
     def test_route_to_the_dungeon(self) -> None:
         solo = self.read([("單人遊戲", 126, 57), ("實戰演練", 251, 497), ("劇情", 639, 497), ("對戰指南", 1029, 495), *NAV])
         self.assertEqual((solo.page, solo.status, solo.button), ("solo", "computer", (251, 497)))

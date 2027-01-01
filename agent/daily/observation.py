@@ -366,11 +366,19 @@ class Reader:
             # The store behind the fading-in receipt can still be readable.
             if has("pack_actions", "用?卡包券购买") and not re.search("确认|取消|充值|支付|消耗", middle):
                 return screen("unknown")
-        if (has("dialog_title", "返回主界面") and has("dialog_text", "要退出影之诗乐园并返回主界面吗[?？]")
+        # The Traditional client wraps this question and the menu button over two lines.
+        question = "".join(w.text for w in sorted(region("dialog_text"), key=lambda w: w.center[1])
+                           if 300 <= w.center[1] < 400)
+        if (has("dialog_title", "返回主界面") and re.fullmatch("要退出影之诗乐园并返回主界面吗[?？]", question)
                 and has("dialog_action", "取消") and not danger):
             return screen("park_exit", "confirm_home", unique_button(actions, {"返回主界面"}))
         if has("park_footer", "主界面菜单") and has("park_footer", "其他菜单"):
-            return screen("park_menu", "exit", unique_button(region("park_footer"), {"返回主界面"}))
+            footer = region("park_footer")
+            leave = unique_button(footer, {"返回主界面"})
+            upper, lower = unique_button(footer, {"返回"}), unique_button(footer, {"主界面"})
+            if not leave and upper and lower and abs(upper[0] - lower[0]) <= 12 and 8 <= lower[1] - upper[1] <= 26:
+                leave = upper
+            return screen("park_menu", "exit", leave)
         if (has("park_header", "消息") and has("park_header", "乐园任务")
                 and has("park_header", "对战入口") and not re.search("取消|确认|关闭|退出", middle)):
             if "park_entry_dimmed" in cues:
