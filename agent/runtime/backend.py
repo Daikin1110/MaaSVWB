@@ -24,6 +24,8 @@ from pipeline_nodes import (
     CURRENT_HAND_COUNT,
     DUNGEON_FLOOR,
     DUNGEON_LIST,
+    PUZZLE_LIST,
+    PUZZLE_OPENING,
     PUZZLE_OPERABLE,
     TUTORIAL_ADVANCE,
 )
@@ -765,10 +767,14 @@ class MaaBackend:
         interval_ms: int = 250,
         *,
         expected_text: str | None = None,
+        text_node: str | None = None,
         on_timeout: Callable[[], None] | None = None,
     ) -> bool:
-        """等待识别框出现并点击其中心。只有正常识别过但未命中才通知超时。"""
-        override = {pipeline_node: {"expected": re.escape(expected_text)}} if expected_text else None
+        """等待识别框并点击中心。只有正常识别过但未命中才通知超时。
+
+        组合识别可用 text_node 指定要匹配文字的子节点，点击位置仍由组合节点决定。
+        """
+        override = {text_node or pipeline_node: {"expected": re.escape(expected_text)}} if expected_text else None
         deadline = time.monotonic() + timeout_ms / 1000
         saw_miss = False
         while time.monotonic() < deadline:
@@ -858,7 +864,7 @@ class MaaBackend:
         timeout_ms: int,
         interval_ms: int = 500,
     ) -> bool:
-        return self._wait_recognition_state(pipeline_node, timeout_ms, interval_ms, expected=True)
+        return self.wait_recognition_frame(pipeline_node, timeout_ms, interval_ms) is not None
 
     def wait_recognition_gone(
         self,
@@ -866,22 +872,24 @@ class MaaBackend:
         timeout_ms: int,
         interval_ms: int = 500,
     ) -> bool:
-        return self._wait_recognition_state(pipeline_node, timeout_ms, interval_ms, expected=False)
+        return self.wait_recognition_frame(pipeline_node, timeout_ms, interval_ms, expected=False) is not None
 
-    def _wait_recognition_state(
-        self, pipeline_node: str, timeout_ms: int, interval_ms: int, *, expected: bool
-    ) -> bool:
+    def wait_recognition_frame(
+        self, pipeline_node: str, timeout_ms: int, interval_ms: int = 500, *, expected: bool = True
+    ) -> np.ndarray | None:
+        """Retain the matching frame for any further checks before input."""
         deadline = time.monotonic() + timeout_ms / 1000
         while time.monotonic() < deadline:
             if self.is_stopping():
-                return False
-            hit = self.probe(pipeline_node)
+                return None
+            frame = self.capture_frame()
+            hit = self.probe(pipeline_node, frame)
             remaining = deadline - time.monotonic()
             if hit is expected:
-                return remaining >= 0 and not self.is_stopping()
+                return frame if remaining >= 0 and not self.is_stopping() else None
             if remaining <= 0 or not self._sleep_interruptible(min(interval_ms, int(remaining * 1000))):
-                return False
-        return False
+                return None
+        return None
 
     def wait_changed(
         self,
@@ -982,7 +990,9 @@ class MaaBackend:
 
             hits = 0
             ready_since = None
-            if ready is None or not self.verify(TUTORIAL_ADVANCE, frame):
+            # A list marker can look like the white dialogue arrow during a slow entry.
+            if (ready is None or not self.verify(TUTORIAL_ADVANCE, frame)
+                    or (pipeline_node == PUZZLE_OPENING and self.probe(PUZZLE_LIST, frame) is not False)):
                 misses += 1
                 if misses >= 15:
                     LOGGER.error("连续未识别到盘面或可推进的教程提示")

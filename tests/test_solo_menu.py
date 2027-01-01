@@ -65,6 +65,7 @@ class SoloMenuTests(unittest.TestCase):
             DUNGEON_LIST: [label(149, 50, "地城试炼"), label(860, 210, "第1层"), label(480, 434, "关卡1")],
         }
         self.frames = {}
+        self.line_results = {}
         for name in [*self.labels, "loading"]:
             frame = np.zeros((720, 1280, 3), dtype=np.uint8)
             x = {"home": 640, "decks": 763}.get(name, 270)
@@ -79,6 +80,7 @@ class SoloMenuTests(unittest.TestCase):
                     x, y, w, h = override[node]["roi"]
                     hits = [hit for hit in hits if x <= hit.box.x + hit.box.w // 2 < x + w
                             and y <= hit.box.y + hit.box.h // 2 < y + h]
+                    hits = self.line_results.get((page, (x, y, w, h)), hits)
                 return SimpleNamespace(hit=bool(hits), all_results=hits)
             return SimpleNamespace(hit=node == page)
 
@@ -115,6 +117,129 @@ class SoloMenuTests(unittest.TestCase):
         self.assertEqual(self.controller.post_click.call_args_list,
                          [call(270, 681), call(251, 489), call(968, 469)])
         self.assertEqual(self.events.call_count, 3)
+
+    def test_dungeon_rereads_missing_and_truncated_shop_labels_on_the_same_frame(self):
+        # At 1152x648 full-frame OCR omits 商店 on Solo and reads only 店 on Computer.
+        shop = self.nav.pop()
+        self.labels["home"].append(shop)
+        self.labels["computer"].append(label(895, 682, "店"))
+        for page in ("solo", "computer"):
+            self.line_results[page, (851, 665, 70, 30)] = [shop]
+        self.replay("home", "solo", "solo", "computer", "computer", DUNGEON_LIST)
+        self.assertTrue(open_solo_list(self.backend, self.frames["home"], DUNGEON_LIST))
+        self.assertEqual(self.controller.post_click.call_args_list,
+                         [call(270, 681), call(251, 489), call(968, 469)])
+
+    def test_shop_and_computer_label_rereads_keep_the_detected_button_position(self):
+        shop = self.nav.pop()
+        self.labels["solo"][1] = label(251, 490, "电脑對战", .87)
+        self.line_results["solo", (851, 665, 70, 30)] = [shop]
+        self.line_results["solo", (110, 474, 275, 32)] = [label(247, 490, "电脑对战")]
+        menus = LiveScreen(self.backend, self.backend.menu_reader)
+        image = self.frames["solo"]
+        page = menus.read_solo_menu(image, "dungeon")
+        assert page is not None
+        self.assertEqual((page.page, page.status, page.button), ("solo", "computer", (251, 490)))
+        self.assertTrue(all(c.args[1] is image for c in self.context.run_recognition.call_args_list))
+        self.controller.post_screencap.assert_not_called()
+
+    def test_shop_reread_needs_one_complete_label_and_an_unobstructed_menu(self):
+        shop = self.nav.pop()
+        image = self.frames["solo"]
+        menus = LiveScreen(self.backend, self.backend.menu_reader)
+        for hits in ([], [label(895, 682, "店")], [label(886, 681, "商店", .94)], [shop, shop]):
+            self.line_results["solo", (851, 665, 70, 30)] = hits
+            with self.subTest(hits=hits):
+                self.assertIsNone(menus.read_solo_menu(image, "dungeon"))
+        self.line_results["solo", (851, 665, 70, 30)] = [shop]
+        for extra in (label(886, 681, "购买"), label(640, 310, "确认购买"), label(640, 681, "主界面")):
+            with self.subTest(extra=extra), patch.dict(self.labels, solo=[*self.labels["solo"], extra]):
+                self.assertIsNone(menus.read_solo_menu(image, "dungeon"))
+        image.fill(85)
+        self.assertIsNone(menus.read_solo_menu(image, "dungeon"))
+        self.controller.post_click.assert_not_called()
+
+    def test_android_dungeon_rechecks_a_repeatable_error_in_the_version_and_id_line(self):
+        # At 960x540 the version and ID can merge and the same digit is wrong on both frames.
+        for page in ("home", "computer"):
+            self.labels[page].append(label(70, 707, "Ver11.11.0 ID 000000000001"))
+        self.labels["solo"].append(label(71, 707, "Ver11.11.0 ID 000800000001", .973))
+        for roi in ((53, 700, 91, 17), (53, 697, 91, 23)):
+            self.line_results["solo", roi] = [label(98, 708, "ID 000000000001", .97)]
+        self.replay("home", "solo", "solo", "computer", "computer", DUNGEON_LIST)
+        self.assertTrue(open_solo_list(self.backend, self.frames["home"], DUNGEON_LIST))
+        self.assertEqual(self.controller.post_click.call_args_list,
+                         [call(270, 681), call(251, 489), call(968, 469)])
+        self.assertEqual(self.events.call_count, 3)
+
+    def test_android_does_not_override_a_different_id_on_one_crop_alone(self):
+        self.labels["solo"].append(label(71, 707, "Ver11.11.0 ID 000000000002"))
+        self.line_results["solo", (53, 700, 91, 17)] = [label(98, 708, "ID 000000000001")]
+        good = label(98, 708, "ID 000000000001")
+        for rows in ([], [good, good], [label(98, 708, "ID 000000000001", .94)],
+                     [label(98, 708, "000000000001")], [label(98, 708, "ID 000000000002")]):
+            self.line_results["solo", (53, 697, 91, 23)] = rows
+            with self.subTest(rows=rows):
+                menus = LiveScreen(self.backend, self.backend.menu_reader)
+                self.assertIsNone(menus.read_solo_menu(self.frames["solo"], "dungeon"))
+        self.controller.post_click.assert_not_called()
+
+    def test_android_verified_badge_binds_even_if_the_version_line_is_weak(self):
+        self.labels["home"].append(label(70, 707, "Ver11.11.0 ID 000000000001", .945))
+        self.labels["solo"].append(label(71, 707, "Ver11.11.0 ID 000000000002"))
+        for roi in ((53, 700, 91, 17), (53, 697, 91, 23)):
+            self.line_results["home", roi] = [label(98, 708, "ID 000000000001")]
+            self.line_results["solo", roi] = [label(98, 708, "ID 000000000002")]
+        self.replay("home", "solo", "solo")
+        with self.assertRaisesRegex(SolutionError, "账号已变化"):
+            open_solo_list(self.backend, self.frames["home"], DUNGEON_LIST)
+        self.controller.post_click.assert_called_once_with(270, 681)
+
+    def test_unrelated_version_text_cannot_override_a_standalone_id(self):
+        self.labels["home"].append(label(70, 707, "ID 000000000001"))
+        self.labels["solo"].extend([label(70, 707, "ID 000000000002"),
+                                    label(500, 60, "Ver11.11.0 ID 000000000001")])
+        for roi in ((53, 700, 91, 17), (53, 697, 91, 23)):
+            self.line_results["solo", roi] = [label(98, 708, "ID 000000000001")]
+        self.replay("home", "solo", "solo")
+        with self.assertRaisesRegex(SolutionError, "账号已变化"):
+            open_solo_list(self.backend, self.frames["home"], DUNGEON_LIST)
+        self.controller.post_click.assert_called_once_with(270, 681)
+
+    def test_only_stable_menu_frames_can_bind_or_change_the_account(self):
+        self.frames["solo_missing"] = self.frames["solo"].copy()
+        self.labels["solo_missing"] = self.labels["solo"].copy()
+        for page in ("home", "solo"):
+            self.frames[page + "_other"] = self.frames[page].copy()
+            self.labels[page + "_other"] = [*self.labels[page], label(1236, 4, "ID 000000000002")]
+        for page in ("home", "solo", "computer"):
+            self.labels[page].append(label(1236, 4, "ID 000000000001"))
+        capture = self.replay("home", "home", "home_other", "solo", "solo_other", "solo_missing", "solo_missing",
+                              "solo", "solo", "computer", "computer", DUNGEON_LIST)
+        clicks = []
+
+        def record_click(*point):
+            clicks.append((capture.call_count, point))
+            return self.controller.post_click.return_value
+
+        self.controller.post_click.side_effect = record_click
+        with pc_lease(Platform.WINDOWS).borrow():
+            self.assertTrue(open_solo_list(self.backend, self.frames["home_other"], DUNGEON_LIST))
+        self.assertEqual(clicks, [(2, (270, 681)), (9, (251, 489)), (11, (968, 469))])
+
+    def test_unreadable_bound_id_times_out_without_claiming_an_account_switch(self):
+        self.labels["home"].append(label(70, 707, "ID 000000000001"))
+        self.replay("home", "solo", "solo", "solo", "solo")
+        clock = [0.]
+
+        def tick(_):
+            clock[0] += 3
+
+        with (patch("runtime.solo_menu.time.sleep", side_effect=tick),
+              patch("runtime.solo_menu.time.monotonic", side_effect=lambda: clock[0]),
+              self.assertRaisesRegex(SolutionError, "在单人模式未能确认游戏账号")):
+            open_solo_list(self.backend, self.frames["home"], DUNGEON_LIST)
+        self.controller.post_click.assert_called_once_with(270, 681)
 
     def test_return_to_puzzles_and_tutorials_uses_the_clients_floor_region(self):
         self.labels[DUNGEON_LIST][1] = label(418, 209, "第1层")

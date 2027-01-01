@@ -140,6 +140,10 @@ class Solution:
                         raise SolutionError("教程指引不能匹配空文本")
                 except re.error as exc:
                     raise SolutionError(f"第 {index} 步教程提示格式无效") from exc
+            if "discard" in step and (
+                action != "select_hand_card" or not isinstance(step["discard"], bool)
+            ):
+                raise SolutionError(f"第 {index} 步 discard 仅用于单张选牌，且必须为布尔值")
             if "auto_confirm" in step and (
                 action != "select_hand_cards" or not isinstance(step["auto_confirm"], bool)
             ):
@@ -154,6 +158,9 @@ class Solution:
                     card = step.get("hand_index")
                     if type(card) is not int or not 1 <= card <= hand:
                         raise SolutionError(f"第 {index} 步需要有效的融合主体 hand_index")
+                    name = step.get("card_name")
+                    if "card_name" in step and (not isinstance(name, str) or not name.strip()):
+                        raise SolutionError(f"第 {index} 步需要有效的融合主体 card_name")
                 if (type(count) is not int or not 1 <= count <= hand - int(action == "fuse_card")
                         or not isinstance(choices, list) or not choices
                         or any(type(i) is not int or not 1 <= i <= count for i in choices)

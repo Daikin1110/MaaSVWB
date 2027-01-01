@@ -13,7 +13,7 @@ from maa.define import OCRResult
 
 from daily.menu import home_link
 from daily.observation import COMPUTER_LABELS, Point, Reader, Screen, Word
-from daily.visual import visual_cues
+from daily.visual import navigation_lit, tab_lit, visual_cues
 from routine import digest
 from routine.config import Plan
 from routine.device import Blocked, Cancelled, InputBlocked, ItemBlocked, NotSubmitted, Transient
@@ -35,6 +35,7 @@ class ScreenIO(Protocol):
     def supports(self, action: str) -> bool: ...
     def validate(self, action: str, point: Point) -> None: ...
     def tap(self, action: str, point: Point) -> bool: ...
+    def scroll_dungeon(self) -> bool: ...
     def stopping(self) -> bool: ...
     def wait(self, seconds: float) -> None: ...
 
@@ -48,6 +49,7 @@ class _DailyActions:
         "defer_legacy_progress", "close_beginner_mission", "defer_account_link",
         "close_special_login", "close_beginner_preview", "close_pass_intro", "close_pass_notice",
         "home", "missions", "shop", "packs", "solo", "computer", "dungeon",
+        "next_dungeon_intro", "close_dungeon_intro",
         "dungeon_first", "challenge_stage", "open_deck_list", "switch_deck_format", "select_deck", "play_dungeon",
         "change_random", "confirm_free_change",
         "park_menu", "exit_park", "confirm_home",
@@ -90,10 +92,7 @@ class LiveScreen(_DailyActions):
                 for r in result.all_results if isinstance(r, OCRResult)] if result else []
 
     def _lit(self, image: np.ndarray, key: str) -> bool:
-        # OCR can still read a page behind a modal. Check the undimmed tab too.
-        x, y, w, h = self.reader.regions[key]
-        pixels = image[y:y+h, x:x+w, :3]
-        return bool(np.percentile(pixels.min(axis=2), 99) >= 222)
+        return tab_lit(image, self.reader, key)
 
     def read_solo_menu(self, image: np.ndarray | None, target: str, *, allow_home: bool = False) -> Screen | None:
         """Inspect a standalone task's frame without running daily login or reward handling."""
@@ -108,15 +107,20 @@ class LiveScreen(_DailyActions):
         captured = time.monotonic()
         words = self._page_words(image)
         cues = visual_cues(image, self.reader, words)
-        page = self.reader.read(words, self.frame, captured, True, cues=cues, solo_target=target)
+
+        def read_menu(labels: list[Word]) -> Screen:
+            return self.reader.read(labels, self.frame, captured, True, cues=cues, solo_target=target,
+                                    read_line=lambda roi: self._page_words(image, roi))
+
+        page = read_menu(words)
         if target == "dungeon" and solo and page.page == "unknown":
             confirmed = self._confirm_computer_label(image, words)
             if confirmed:
-                page = self.reader.read([*words, confirmed], self.frame, captured, True, cues=cues, solo_target=target)
-        if self.reader.windows_hd:
-            # The foreground guard checks the store session on input. Only HD has a game ID badge.
-            account = "" if self.reader.international else self._windows_account(image, words, page.account)
-            page = replace(page, account=account)
+                page = read_menu([*words, confirmed])
+        account = self._solo_account(image, words, page.account)
+        if account is None:
+            return None
+        page = replace(page, account=account)
         branch = "computer" if target == "dungeon" else "guide"
         if solo and page.page == target == "dungeon":
             return page
@@ -141,7 +145,7 @@ class LiveScreen(_DailyActions):
         words = self._page_words(image)
         x, y, w, h = self.reader.regions["park_daily_entry"]
         active = bool(np.median(image[y:y+h, x:x+w, :3].min(axis=2)) >= 220)
-        nav_lit = any(self._lit(image, k) for k in ("nav_home", "nav_shop", "nav_solo", "nav_park"))
+        nav_lit = navigation_lit(image, self.reader)
         cues = visual_cues(image, self.reader, words)
         screen = self.reader.read(words, self.frame, captured, nav_lit, active, cues,
                                   read_line=lambda roi: self._page_words(image, roi))
@@ -170,14 +174,35 @@ class LiveScreen(_DailyActions):
             if badge:
                 words.extend(Word.from_ocr(r.box, r.score, r.text)
                              for r in badge.all_results if isinstance(r, OCRResult))
-                screen = self.reader.read(words, self.frame, captured, nav_lit, active, cues)
+                screen = self.reader.read(words, self.frame, captured, nav_lit, active, cues,
+                                          read_line=lambda roi: self._page_words(image, roi))
         return screen
 
-    def _windows_account(self, image: np.ndarray, words: list[Word], existing: str) -> str:
+    def _solo_account(self, image: np.ndarray, words: list[Word], existing: str) -> str | None:
+        if self.reader.international:
+            return ""  # The foreground guard verifies the store session before input.
+        if self.reader.windows_hd:
+            return self._windows_account(image, words, existing)
+
+        # Android can misread the same digit on successive frames when the
+        # detector joins the version and ID. Check the ID alone at two heights.
+        x, y, w, h = self.reader.regions["account"]
+        lines = [word.text for word in words if "ID" in word.text
+                 and x <= word.center[0] < x + w and y <= word.center[1] < y + h]
+        if len(lines) != 1 or not re.fullmatch(r"Ver[0-9.]+ID[0-9]{12}", lines[0]):
+            return existing
+        badge = self.reader.regions["account_badge"]
+        account = self._badge_account(image, badge)
+        if not account or account == existing:
+            return existing
+        # Require both crops to override a conflicting or low-confidence line.
+        taller = (badge[0], y, badge[2], h)
+        return account if self._badge_account(image, taller) == account else None
+
+    def _badge_account(self, image: np.ndarray, region: Rect) -> str:
         node = "识别_日常页面"
-        x, y, w, h = self.reader.regions["account_badge"]
         badge = self.backend.recognize(node, {
-            node: {"roi": [x, y, w, h], "only_rec": True}
+            node: {"roi": list(region), "only_rec": True}
         }, frame=image)
         if not badge or not badge.hit or len(badge.all_results) != 1:
             return ""
@@ -185,14 +210,17 @@ class LiveScreen(_DailyActions):
         if not isinstance(hit, OCRResult) or not 0.95 <= hit.score <= 1:
             return ""
         match = re.fullmatch(r"ID\s*([0-9]{12})", hit.text.strip())
-        if not match:
+        return digest(match[1]) if match else ""
+
+    def _windows_account(self, image: np.ndarray, words: list[Word], existing: str) -> str:
+        region = self.reader.regions["account_badge"]
+        account = self._badge_account(image, region)
+        if not account or (existing and existing != account):
             return ""
-        account = digest(match[1])
-        if existing and existing != account:
-            return ""
+        x, y, w, h = region
         for word in words:
             if (x <= word.center[0] < x + w and y <= word.center[1] < y + h and word.score >= 0.95
-                    and (other := re.search(r"([0-9]{12})$", word.text)) and other[1] != match[1]):
+                    and (other := re.search(r"([0-9]{12})$", word.text)) and digest(other[1]) != account):
                 return ""
         return account
 
@@ -223,6 +251,10 @@ class LiveScreen(_DailyActions):
             raise NotSubmitted()
 
         return self.backend.tap(*point, on_stopped=stopped)
+
+    def scroll_dungeon(self) -> bool:
+        return self.backend.swipe(*self.reader.points["dungeon_scroll_start"],
+                                  *self.reader.points["dungeon_scroll_end"], 450)
 
     def stopping(self) -> bool:
         return self.backend.is_stopping()
@@ -276,6 +308,9 @@ class Replay(_DailyActions):
     def tap(self, action: str, point: Point) -> bool:
         self.validate(action, point)
         return self.consume(action, point)
+
+    def scroll_dungeon(self) -> bool:
+        return self.consume("scroll_dungeon", self.reader.points["dungeon_scroll_start"])
 
     def consume(self, action: str, point: Point) -> bool:
         step = self.steps[0]
@@ -445,6 +480,12 @@ class Navigator:
                         raise Blocked("点击主界面后未确认已返回游戏主页，已停止") from error
                 return current
             previous = current
+        if pages == {"dungeon_shop_intro"}:
+            raise ItemBlocked("未能连续确认地城试炼的第二页说明，未重复点击")
+        if pages == {"dungeon"} or pages == {"dungeon", "dungeon_welcome"}:
+            raise ItemBlocked("未能连续确认目标页面（地城试炼），请检查关卡列表是否被遮挡")
+        if pages == {"free_pass"}:
+            raise ItemBlocked("未能连续确认目标页面（对战通行证），请检查赛季公告和奖励页")
         raise ItemBlocked("未能连续确认目标页面，请检查登录、遮罩及分辨率")
 
     def _check_screen(self, screen: Screen) -> None:
@@ -452,12 +493,25 @@ class Navigator:
         if not screen.account or screen.account != self.journal.account or time.monotonic() - screen.captured > 4:
             raise Blocked("缺少有效的新画面或账号已变化")
 
-    def input(self, screen: Screen, action: str, point: Point | None,
-              operation: str | None = None, *, evidence: dict | None = None,
-              before_start: Callable[[], str] | None = None) -> None:
+    def _check_observed(self, screen: Screen) -> None:
         self._check_screen(screen)
         if screen.frame != self.last_frame:
             raise Blocked("缺少有效的新画面")
+
+    def scroll_dungeon(self, screen: Screen) -> None:
+        self._check_observed(screen)
+        if screen.page != "dungeon" or screen.status != "scrolled" or not screen.dungeon_row:
+            raise Blocked("未确认可滑动的地城关卡列表")
+        self.last_frame = 0
+        if not self.io.scroll_dungeon():
+            self.check()
+            raise Blocked("地城列表滑动结果未确认，已停止")
+        self.pause(0.9)
+
+    def input(self, screen: Screen, action: str, point: Point | None,
+              operation: str | None = None, *, evidence: dict | None = None,
+              before_start: Callable[[], str] | None = None) -> None:
+        self._check_observed(screen)
         if not point:
             raise ItemBlocked("未确认唯一按钮，未点击")
         self.last_frame = 0

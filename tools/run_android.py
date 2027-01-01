@@ -40,7 +40,7 @@ from routine.config import Catalog, Plan, data_directory  # noqa: E402
 from runtime.runner_cli import parse_args, requests_input, task_entry, windows_startup  # noqa: E402
 from routine.device import Blocked, Cancelled, DeviceLease, Transient, device_lock  # noqa: E402
 from routine.journal import Journal  # noqa: E402
-from routine.runner import RoutineRunner  # noqa: E402
+from routine.runner import RoutineRunner, failure_reason  # noqa: E402
 from runtime.game_display import connect_daily_controller, ensure_game  # noqa: E402
 from runtime.daily_session import DailyGameSession  # noqa: E402
 from runtime.mumu import AndroidEmulator, MuMuSession, instance_lock  # noqa: E402
@@ -54,7 +54,7 @@ from battle_engine.models import DEFAULT_DUNGEON_PROFILE, NIGHTMARE_PROFILE  # n
 from battle_engine.repository import BattleProfileRepository, CardCatalogRepository  # noqa: E402
 from runtime.events import JsonContextEventSink, JsonTaskEventSink, emit_event  # noqa: E402
 from runtime.session import (  # noqa: E402
-    TaskSession, bind_tasker, choose_device, connect_controller, create_tasker, matches_input_area, prepare_platform,
+    TaskSession, bind_tasker, choose_device, create_tasker, matches_input_area, prepare_platform,
 )
 from runtime.windows_resolution import check_client_size, verify_input_area  # noqa: E402
 from runtime.windows_foreground import foreground_lock, restore_game  # noqa: E402
@@ -327,7 +327,8 @@ def _run(args: argparse.Namespace) -> int:
         if args.task == "tracker" or args.deck_code is not None:
             DeckTracker.from_validated_code(args.deck_code, cards)
 
-    plan = (batch_plan(PROJECT_ROOT, args.task, args.batch, scan_puzzle_list=args.puzzle_list_order)
+    plan = (batch_plan(PROJECT_ROOT, args.task, args.batch, scan_puzzle_list=args.puzzle_list_order,
+                       puzzle_retries=args.puzzle_retries, skip_failed_puzzles=args.skip_failed_puzzles)
             if args.batch is not None else None)
     if args.task == "daily" and (args.platform == Platform.ANDROID or args.execute or args.plan_only):
         from daily.tasks import HANDLERS
@@ -430,8 +431,8 @@ def _run(args: argparse.Namespace) -> int:
                     return run.finish(False)
                 except (Cancelled, KeyboardInterrupt):
                     return run.finish(False, cancelled=True)
-                except Exception:
-                    return run.finish(False, error="设备或执行器异常，请检查本地日志")
+                except Exception as error:
+                    return run.finish(False, error=failure_reason(error))
     except Blocked as error:
         if plan is None:
             raise
@@ -516,8 +517,8 @@ def run_windows_daily(args: argparse.Namespace, plan: Plan, folder: Path, stop_e
         except (Blocked, RuntimeError) as error:
             run.state, run.reason = "blocked", str(error)
             return run.finish(False)
-        except Exception:
-            return run.finish(False, error="Windows 游戏启动或执行异常，请检查本地日志")
+        except Exception as error:
+            return run.finish(False, error=failure_reason(error))
 
 
 def run_scheduled(args: argparse.Namespace, schedule: Schedule, plan: Plan) -> int:
@@ -605,7 +606,7 @@ def run_daily_device(args: argparse.Namespace, device, solution_id: str | None, 
             if ensure_game(device, run.stopped):
                 run.event("window_state", "已请求启动影之诗，等待游戏就绪")
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            raise Transient("模拟器连接或启动失败") from error
+            raise Transient(f"模拟器连接或启动失败，{failure_reason(error)}") from error
     with DailyGameSession(run, device, windows=windows) as session:
         code = run_device(args, device, solution_id, stop_event, run, lease=lease, expected_size=session.effective_size)
         if emulator is not None and code == 0 and run.state == "succeeded" and run.plan.close_game:
@@ -662,14 +663,11 @@ def run_device(args: argparse.Namespace, device, solution_id: str | None, stop_e
             controller = connect_daily_controller(device, run.stopped)
             screenshot_size = save_screenshot(controller, save=False, for_input=True)
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            raise Transient("模拟器连接或截图失败") from error
+            raise Transient(f"模拟器连接或截图失败，{failure_reason(error)}") from error
     else:
-        # A MuMu instance can have another game on its default display.
-        # Tutorials also need the game's display for both recognition and input.
-        if args.task in ("daily", "dungeon", "tracker", "tutorial"):
-            controller = connect_daily_controller(device, stop_event.is_set)
-        else:
-            controller = connect_controller(device)
+        # MuMu may run another app on the default display. Keep recognition
+        # and input on the game's display for every standalone task.
+        controller = connect_daily_controller(device, stop_event.is_set)
         screenshot_size = save_screenshot(controller, save=run is None and debug_action is None, for_input=for_input)
 
     if not args.execute:
@@ -690,12 +688,13 @@ def run_device(args: argparse.Namespace, device, solution_id: str | None, stop_e
     if screenshot_size != REFERENCE_RESOLUTION:
         if window is not None:
             raise RuntimeError(f"游戏窗口截图缩放后为 {screenshot_size}，应为 1280×720。请将游戏客户区调整为 16:9。")
-        if run:
-            raise Blocked("日常截图缩放后应为 1280×720，请检查游戏画面是否为 16:9 横屏。")
-        raise RuntimeError(
+        message = (
             f"安卓截图缩放后为 {screenshot_size[0]}×{screenshot_size[1]}，应为 1280×720。"
             "请检查游戏画面是否为 16:9 横屏且无黑边。"
         )
+        if run:
+            raise Blocked(message)
+        raise RuntimeError(message)
 
     if window is not None and for_input and not input_allowed(window):
         raise RuntimeError("无法确认游戏窗口输入权限，请检查 Runner 和游戏进程的权限级别。")

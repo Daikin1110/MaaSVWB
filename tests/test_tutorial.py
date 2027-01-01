@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "tools")]
 
 from pipeline_nodes import (
-    BATTLE_DEFEAT, BATTLE_END_CONFIRM, BATTLE_PLAYER_TURN, TUTORIAL_BATTLE_INFO,
-    TUTORIAL_INVOCATION, TUTORIAL_LIST, TUTORIAL_NAME, TUTORIAL_REWARD, TUTORIAL_SPELLBOOST,
+    BATTLE_DEFEAT, BATTLE_END_CONFIRM, BATTLE_PLAYER_TURN, TUTORIAL_BATTLE_INFO, TUTORIAL_INSTRUCTION,
+    TUTORIAL_INVOCATION, TUTORIAL_LIST, TUTORIAL_NAME, TUTORIAL_OK, TUTORIAL_REWARD, TUTORIAL_SPELLBOOST,
     TUTORIAL_TIMEOUT_RETRY,
 )
 from runtime.backend import MaaBackend
@@ -118,6 +118,36 @@ class TutorialCommandsTests(unittest.TestCase):
 
 class TutorialNavigationTests(unittest.TestCase):
     @patch("runtime.puzzle_navigator.time.sleep")
+    def test_scroll_inertia_keeps_title_and_edition_together(self, _sleep):
+        backend = MagicMock()
+        backend.capture_frame.return_value = np.zeros((720, 1280, 3), dtype=np.uint8)
+        nav = PuzzleNavigator(backend, ListNavigationNodes(name=TUTORIAL_NAME),
+                              tutorial_edition=tutorial_edition("tutorial_spec_11_enhance_royal"))
+        # A 310 px drag can move the title from below the list to y=170,
+        # leaving its edition badge above the viewport.
+        center = 635
+
+        def scroll(x1, y1, x2, y2, duration):
+            nonlocal center
+            center += round((y2 - y1) * 1.5)
+            return True
+
+        def recognize(node, overrides, *, frame):
+            params = overrides[node]
+            if "roi" in params:
+                return SimpleNamespace(hit=params["expected"] == "最新弹" and center - 38 >= 150)
+            if not 165 <= center <= 580:
+                return None
+            row = OCRResult(Rect(80, center - 11, 168, 22), 0.99, "爆能强化皇家护卫")
+            return SimpleNamespace(hit=True, box=row.box, filtered_results=[row])
+
+        backend.swipe.side_effect = scroll
+        backend.recognize.side_effect = recognize
+        match = nav.find_in_scroll_list(TUTORIAL_NAME, "^爆能强化皇家护卫$", (430, 260), (430, 570), 1)
+        self.assertIsNotNone(match)
+        backend.swipe.assert_called_once()
+
+    @patch("runtime.puzzle_navigator.time.sleep")
     def test_search_reverses_at_the_end_even_if_the_preview_animates(self, _sleep):
         backend = MagicMock()
         nav = PuzzleNavigator(backend, ListNavigationNodes(name=TUTORIAL_NAME))
@@ -130,7 +160,7 @@ class TutorialNavigationTests(unittest.TestCase):
         result = nav.find_in_scroll_list(TUTORIAL_NAME, "亡者梦[魇魔]", (430, 260), (430, 570), 25)
         self.assertIsNotNone(result)
         self.assertEqual(backend.swipe.call_count, 3)
-        backend.swipe.assert_called_with(430, 260, 430, 570, 900)
+        backend.swipe.assert_called_with(430, 260, 430, 480, 900)
 
     def test_same_name_needs_badge_on_the_same_row(self):
         self.assertEqual(tutorial_edition("tutorial_spec_11_midrange_nightmare"), "最新弹")
@@ -213,7 +243,106 @@ class TutorialRuntimeTests(unittest.TestCase):
             SimpleNamespace(all_results=[first, left, right]),
         ]
         self.assertTrue(wait_prompt(self.backend, "进行攻击通过攻击时能力"))
+        self.assertEqual(self.backend.recognize.call_count, 2)
         self.backend.tap.assert_not_called()
+
+    def test_overlapping_fairy_instruction_rereads_only_the_affected_line_on_each_frame(self, _sleep):
+        solution = SolutionRepository.for_project(ROOT).load("tutorial_spec_05_fairy_elf")
+        prompt = solution.steps[14]["tutorial_prompt"]
+        frames = [dialogue(227), dialogue(227)]
+        for frame in frames:
+            frame[350:699, [700, 940]] = (245, 201, 116)
+        self.backend.capture_frame.side_effect = frames
+        results = []
+        for extra in ("目", "用"):
+            results.append(SimpleNamespace(all_results=[
+                OCRResult(Rect(448, 195, 65, 30), 0.99, "很好。"),
+                SimpleNamespace(box=[541, 228, 95, 31], text=f"{extra}『妖精』"),
+                OCRResult(Rect(452, 230, 100, 28), 1.0, "立即使用"),
+            ]))
+            results.append(SimpleNamespace(all_results=[
+                OCRResult(Rect(452, 228, 184, 31), 0.99, "立即使用『妖精』"),
+            ]))
+        self.backend.recognize.side_effect = results
+        self.assertTrue(wait_prompt(self.backend, prompt, play_card=True))
+        self.assertEqual(self.backend.capture_frame.call_count, 2)
+        self.assertEqual(self.backend.recognize.call_count, 4)
+        node = TUTORIAL_INSTRUCTION
+        for frame, reread in zip(frames, self.backend.recognize.call_args_list[1::2]):
+            self.assertIs(reread.kwargs["frame"], frame)
+            self.assertEqual(reread.args, (node, {node: {"roi": [452, 228, 184, 31], "only_rec": True}}))
+        self.backend.tap.assert_not_called()
+
+    def test_overlapping_line_preserves_the_original_when_rereading_is_unreliable(self, _sleep):
+        self.backend.capture_frame.return_value = dialogue(227)
+        original = SimpleNamespace(all_results=[
+            OCRResult(Rect(455, 230, 65, 30), 0.99, "请使用"),
+            OCRResult(Rect(516, 228, 150, 32), 0.99, "『月影指环』"),
+        ])
+        bad = OCRResult(Rect(455, 228, 211, 32), 0.4, "请使用『影指环』")
+        self.backend.recognize.side_effect = [original, None, original, SimpleNamespace(all_results=[bad])]
+        self.assertTrue(wait_prompt(self.backend, "使用月影指环"))
+        self.assertEqual(self.backend.capture_frame.call_count, 2)
+        self.assertEqual(self.backend.recognize.call_count, 4)
+        self.backend.tap.assert_not_called()
+
+    def test_overlapping_instruction_still_requires_two_matching_frames(self, _sleep):
+        self.backend.capture_frame.return_value = dialogue(227)
+        self.backend.is_stopping.side_effect = [False, False, True]
+        split = SimpleNamespace(all_results=[
+            OCRResult(Rect(458, 229, 68, 28), 0.99, "请攻击"),
+            OCRResult(Rect(535, 228, 48, 30), 0.99, "对方"),
+            OCRResult(Rect(574, 230, 86, 28), 0.99, "主战者"),
+        ])
+        line = Rect(458, 228, 202, 30)
+        self.backend.recognize.side_effect = [
+            split, SimpleNamespace(all_results=[OCRResult(line, 0.99, "请攻击对方主战者")]),
+            split, SimpleNamespace(all_results=[OCRResult(line, 0.99, "请攻击对方随从")]),
+        ]
+        self.assertFalse(wait_prompt(self.backend, "攻击对方主战者"))
+        self.assertEqual(self.backend.recognize.call_count, 4)
+        self.assertEqual(self.backend.recognize.call_args.args[1][TUTORIAL_INSTRUCTION]["roi"], list(line))
+        self.backend.tap.assert_not_called()
+
+    def test_buff_elf_opening_accepts_hd_ocr_noise_before_the_card_name(self, _sleep):
+        solution = SolutionRepository.for_project(ROOT).load("tutorial_spec_08_buff_elf")
+        prompt = solution.steps[0]["tutorial_prompt"]
+        sheet = dialogue(227)
+        sheet[350:699, [215, 500]] = (245, 201, 116)
+        self.backend.capture_frame.return_value = sheet
+        for text, expected in (("使用『引路船工』。", True), ("使用月引路船工", True),
+                               ("让『引路船工』进化。", False), ("使用『虫风花』。", False)):
+            with self.subTest(text=text):
+                self.backend.is_stopping.side_effect = [False, False, True]
+                self.backend.recognize.return_value = SimpleNamespace(
+                    all_results=[OCRResult(Rect(460, 232, 240, 24), 0.98, text)]
+                )
+                self.assertEqual(wait_prompt(self.backend, prompt, play_card=True), expected)
+        self.backend.tap.assert_not_called()
+
+    def test_hd_split_card_name_stays_stable_across_ocr_frames(self, _sleep):
+        solution = SolutionRepository.for_project(ROOT).load("tutorial_basic_01_fairy_elf")
+        sheet = dialogue(227)
+        sheet[350:699, [215, 500]] = (245, 201, 116)
+        self.backend.capture_frame.return_value = sheet
+        self.backend.is_stopping.side_effect = [False, False, True]
+        self.backend.recognize.side_effect = [
+            SimpleNamespace(all_results=[
+                OCRResult(Rect(510, 231, 175, 25), 0.91, "月『妖精驯服者』。"),
+                OCRResult(Rect(458, 232, 50, 25), 0.99, "使用"),
+            ]),
+            SimpleNamespace(all_results=[OCRResult(Rect(458, 232, 227, 25), 0.99, "使用『妖精驯服者』。")]),
+        ]
+        self.assertTrue(wait_prompt(self.backend, solution.steps[0]["tutorial_prompt"], play_card=True))
+        self.backend.tap.assert_not_called()
+
+    def test_card_name_starting_with_moon_keeps_its_first_character(self, _sleep):
+        self.backend.capture_frame.return_value = dialogue(227)
+        self.backend.is_stopping.side_effect = [False, False, True]
+        self.backend.recognize.return_value = SimpleNamespace(
+            all_results=[OCRResult(Rect(458, 232, 205, 25), 0.99, "使用『月影指环』。")]
+        )
+        self.assertTrue(wait_prompt(self.backend, "使用月影指环"))
 
     def test_card_retry_needs_the_same_highlight_and_instruction_after_drag(self, _sleep):
         highlighted = dialogue(227)
@@ -435,6 +564,39 @@ class TutorialRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(SolutionError, "融合素材"):
             SolutionExecutor(self.backend, layout=self.backend.layout).execute(solution)
         self.backend.wait_tutorial_prompt.assert_called_once_with("就能制作创造物")
+        self.backend.tap.assert_not_called()
+
+    def test_explanation_only_taps_once_even_if_the_button_stays_visible(self, _sleep):
+        self.backend.capture_frame.return_value = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.backend.verify.side_effect = lambda node, _: node == TUTORIAL_OK
+        self.backend.recognize.return_value = SimpleNamespace(hit=True, box=Rect(610, 620, 54, 30))
+        self.backend.probe.side_effect = [False, None, False] + [True] * 24
+        self.backend.is_stopping.side_effect = lambda: self.backend.tap.call_count > 2
+        with self.assertRaisesRegex(SolutionError, "教程说明页未关闭"):
+            wait_prompt(self.backend, "使用随从")
+        self.backend.tap.assert_called_once_with(637, 635)
+        self.backend.clear_card_hover.assert_called_once()
+
+    def test_explanation_waits_for_the_click_before_moving_and_observes_dismissal(self, sleep):
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        ok = SimpleNamespace(hit=True, box=Rect(610, 620, 54, 30))
+        self.backend.capture_frame.return_value = frame
+        self.backend.recognize.side_effect = lambda node, **_: ok if node == TUTORIAL_OK else None
+        self.backend.verify.side_effect = lambda node, _: node == (
+            TUTORIAL_LIST if self.backend.tap.called else TUTORIAL_OK
+        )
+        self.backend.probe.side_effect = [True, False, True, False, False]
+        self.backend.tap.side_effect = lambda *_: sleep.reset_mock() or True
+        self.backend.clear_card_hover.side_effect = lambda: self.assertTrue(sleep.called) or True
+        self.assertTrue(wait_prompt(self.backend, "", finish=True))
+        self.backend.tap.assert_called_once_with(637, 635)
+        self.assertEqual(self.backend.probe.call_count, 5)
+
+    def test_explanation_ignores_a_transient_ok(self, _sleep):
+        self.backend.capture_frame.return_value = np.zeros((720, 1280, 3), dtype=np.uint8)
+        self.backend.verify.side_effect = lambda node, _: node == TUTORIAL_OK
+        self.backend.is_stopping.side_effect = lambda: self.backend.recognize.called
+        self.assertFalse(wait_prompt(self.backend, "使用随从"))
         self.backend.tap.assert_not_called()
 
     def test_finish_needs_list_and_rejects_loss(self, _sleep):

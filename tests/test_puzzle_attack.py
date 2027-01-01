@@ -13,7 +13,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
-from pipeline_nodes import BATTLE_LEADER_HEALTH, BATTLE_PLAYER_TURN, PUZZLE_OPERABLE  # noqa: E402
+from pipeline_nodes import (  # noqa: E402
+    BATTLE_LEADER_HEALTH, BATTLE_PLAYER_TURN, LEFT_CARD_INFO, PUZZLE_OPERABLE, RIGHT_CARD_INFO,
+)
 from runtime.backend import MaaBackend  # noqa: E402
 from runtime.puzzle_attack import defence_badges  # noqa: E402
 from solution_engine.attack import AttackCheck  # noqa: E402
@@ -90,6 +92,39 @@ class PuzzleAttackTests(unittest.TestCase):
                 self.run_step("spec_ougi_03", 8, blocked)
         self.backend.swipe.assert_not_called()
 
+    def test_pulsing_highlight_requires_a_stable_board_and_a_lit_current_frame(self):
+        dim, lit = board(2, hp=12, glow=False), board(2, hp=12)
+        self.run_step("spec_ougi_03", 6, lit, dim, lit, board(1, hp=11))
+        self.assertIs(self.backend.wait_changed.call_args.args[0], lit)
+        self.assertEqual(self.backend.capture_frame.call_count, 5)
+        self.backend.swipe.assert_called_once()
+
+    @patch("runtime.puzzle_attack.uses_pc_mouse", return_value=True)
+    def test_pc_attack_discards_obscured_frames_until_the_panel_is_gone(self, _mouse):
+        ready, hidden, settled = board(2), board(1), board(1)
+        for panel, blank in ((LEFT_CARD_INFO, "battle_blank_right"), (RIGHT_CARD_INFO, "battle_blank_left")):
+            with self.subTest(panel=panel):
+                self.backend.tap = MagicMock(return_value=True)
+                self.backend.probe = lambda node, f: f is hidden and node == panel
+                self.run_step("tutorial_spec_08_evolve_bishop", 25, ready, ready, hidden, hidden, hidden,
+                              settled, settled)
+                self.backend.tap.assert_called_once_with(*self.layout.fixed_point(blank))
+                self.assertEqual(self.backend.capture_frame.call_count, 7)
+                self.backend.tap.reset_mock()
+                self.run_step("tutorial_spec_08_evolve_bishop", 25, ready, ready, hidden, settled, settled)
+                self.backend.tap.assert_not_called()
+
+    @patch("runtime.puzzle_attack.uses_pc_mouse", return_value=True)
+    def test_persistent_or_ambiguous_info_never_confirms_a_kill_or_repeats_input(self, _mouse):
+        ready, hidden = board(2), board(1)
+        for matches, count in (({LEFT_CARD_INFO}, 1), ({LEFT_CARD_INFO, RIGHT_CARD_INFO}, 0)):
+            with self.subTest(matches=matches):
+                self.backend.tap = MagicMock(return_value=True)
+                self.backend.probe = lambda node, f: f is hidden and node in matches
+                with self.assertRaisesRegex(SolutionError, "未确认生效"):
+                    self.run_step("tutorial_spec_08_evolve_bishop", 25, ready, ready, hidden)
+                self.assertEqual(self.backend.tap.call_count, count)
+
     def test_ougi_only_retries_an_unchanged_ready_board_once(self):
         ready = board(4)
         changed = ready.copy()
@@ -138,6 +173,34 @@ class PuzzleAttackTests(unittest.TestCase):
             self.run_step("spec_collaboration_2_01", 5, old, old, animated)
         self.assertEqual(self.backend.swipe.call_count, 1)
 
+    def test_mars_waits_for_the_fifth_follower_and_damage_to_the_intended_guard(self):
+        sid = "spec_collaboration_2_02"
+        with self.assertRaisesRegex(SolutionError, "第 3 步攻击前"):
+            self.run_step(sid, 3, board(3, allies=4))
+        self.backend.swipe.assert_not_called()
+        for step, enemies, allies, target in ((3, 3, 5, 3), (6, 3, 5, 1), (11, 1, 3, 1)):
+            with self.subTest(step=step):
+                before = board(enemies, allies)
+                wrong = board(enemies, allies - 1)
+                if enemies > 1:
+                    wrong[268:296, 676:700] = [60, 100, 255]  # Middle guard, neither intended target.
+                with self.assertRaisesRegex(SolutionError, f"第 {step} 步攻击未确认生效"):
+                    self.run_step(sid, step, before, before, wrong)
+                hit = board(enemies, allies - 1)
+                badges = defence_badges(before, self.layout.region("puzzle_enemy_badges"))
+                if not badges:
+                    self.fail("missing test board defence badges")
+                x = badges[target - 1]
+                hit[268:296, x-12:x+12] = [60, 100, 255]
+                self.run_step(sid, step, before, before, hit)
+
+    def test_mars_must_remove_the_right_guard_before_extra_energy(self):
+        before = board(2, allies=3)
+        partial = board(2, allies=2)
+        partial[268:296, 751:775] = [60, 100, 255]
+        self.run_step("spec_collaboration_2_02", 8, before, before, partial, partial, board(1, allies=2))
+        self.assertEqual(self.backend.capture_frame.call_count, 6)
+
     def test_consecutive_attacks_check_both_sides_and_allow_remaining_enemies(self):
         first, partial, good = board(3, allies=4), board(2, allies=4), board(2, allies=3)
         self.run_step("unlimited_necromancy_02", 5, first, first, partial, partial, good, good)
@@ -155,6 +218,39 @@ class PuzzleAttackTests(unittest.TestCase):
         barrier = board(1)
         barrier[180:205, 600:680] = [240, 100, 40]
         self.run_step("unlimited_mode_01", 9, barrier, barrier, board(1))
+
+    def test_moving_a_badge_does_not_damage_the_target(self):
+        first = board(3)
+        # A high-contrast numeral moves with the card, then settles in the new position.
+        first[269:295, 678:699:4] = 255
+        first[269:295, 679:700:4] = 255
+        moved = np.roll(first, 6, axis=1)
+        with self.assertRaisesRegex(SolutionError, "第 5 步攻击未确认生效"):
+            self.run_step("spec_basic_2_04", 5, first, first, moved)
+        self.backend.swipe.assert_called_once()
+        wounded = moved.copy()
+        wounded[268:296, 682:706] = [60, 100, 255]
+        self.run_step("spec_basic_2_04", 5, first, first, moved, moved, wounded, wounded)
+        self.assertEqual(self.backend.capture_frame.call_count, 6)
+
+    def test_fixed_target_uses_occupied_slot_not_follower_ordinal(self):
+        first = board(3)
+        # The first position is occupied by an amulet. Only slots 2 and 3 have badges.
+        first[265:299, :570] = 0
+        other = first.copy()
+        other[268:296, 826:850] = [60, 100, 255]
+        with self.assertRaisesRegex(SolutionError, "第 5 步攻击未确认生效"):
+            self.run_step("spec_basic_2_04", 5, first, first, other)
+        wounded = first.copy()
+        wounded[268:296, 676:700] = [60, 100, 255]
+        self.run_step("spec_basic_2_04", 5, first, first, wounded)
+        self.backend.swipe.reset_mock()
+        # If the missing follower is in slot 2, never drag to that slot.
+        missing = board(3)
+        missing[265:299, 570:711] = 0
+        with self.assertRaisesRegex(SolutionError, "第 5 步攻击前"):
+            self.run_step("spec_basic_2_04", 5, missing)
+        self.backend.swipe.assert_not_called()
 
     def test_leader_needs_two_consecutive_lower_readings_or_a_final_transition(self):
         old, lower = board(0, hp=7), board(0, hp=6)

@@ -1,13 +1,15 @@
 """Observe puzzle combat on fresh frames, independently of general scene changes."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 import logging
 import time
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from pipeline_nodes import BATTLE_PLAYER_TURN, PUZZLE_OPERABLE
+from pipeline_nodes import BATTLE_PLAYER_TURN, LEFT_CARD_INFO, PUZZLE_OPERABLE, RIGHT_CARD_INFO
+from routine.device import uses_pc_mouse
 from solution_engine.attack import AttackCheck, AttackState
 from solution_engine.layout import Rect
 from solution_engine.models import SolutionError
@@ -17,6 +19,7 @@ if TYPE_CHECKING:
 
 
 LOGGER = logging.getLogger("maasvwb.solution")
+_MIN_BADGE_SPACING = 110
 
 
 def _peaks(mask: np.ndarray, minimum: int) -> list[int]:
@@ -41,9 +44,40 @@ def defence_badges(frame: np.ndarray, region: Rect) -> tuple[int, ...] | None:
     defence = _peaks((red > 100) & (red > green * 1.7) & (red > blue * 1.5)
                      & (green < 83) & (blue < 98), 185)
     badges = sorted(x + d for d in defence if any(79 <= d - a <= 137 for a in attack))
-    if len(badges) > 5 or any(b - a < 110 for a, b in zip(badges, badges[1:])):
+    if len(badges) > 5 or any(b - a < _MIN_BADGE_SPACING for a, b in zip(badges, badges[1:])):
         return None
     return tuple(badges)
+
+
+def _attack_frames(backend: MaaBackend, check: AttackCheck, *, dismiss: bool) -> Iterator[np.ndarray | None]:
+    """Do not count obscured followers or mistake a covered turn button for the end of combat."""
+    previous = None
+    while not backend.is_stopping():
+        frame = backend.capture_frame()
+        if frame is None or not uses_pc_mouse():
+            previous = None
+            yield frame
+            continue
+        right = backend.probe(RIGHT_CARD_INFO, frame)
+        left = backend.probe(LEFT_CARD_INFO, frame)
+        if right is False and left is False:
+            previous = None
+            yield frame
+            continue
+        # The opposite side must be clear. Never click through an ambiguous
+        # overlay, a single transient frame, or a pending retry check.
+        blank = None
+        if right is True and left is False:
+            blank = "battle_blank_left"
+        elif left is True and right is False:
+            blank = "battle_blank_right"
+        if dismiss and blank and blank == previous:
+            if not backend.tap(*backend.layout.fixed_point(blank)):
+                raise SolutionError(f"第 {check.index} 步未能收起遮挡战场的卡牌信息")
+            LOGGER.info("第 %d 步已点击战场空白处，等待卡牌信息收起", check.index)
+            dismiss = False
+        previous = blank
+        yield None
 
 
 def _observe(backend: MaaBackend, check: AttackCheck, frame: np.ndarray | None) -> AttackState | None:
@@ -83,8 +117,21 @@ def _yellow_outline(backend: MaaBackend, check: AttackCheck, state: AttackState)
     return int(np.count_nonzero((red >= 220) & (green > 155) & (green < red * 1.1) & (blue < 90))) >= 300
 
 
+def _target_badge(backend: MaaBackend, check: AttackCheck, state: AttackState) -> int | None:
+    """Map an occupied slot to its one-based follower badge, skipping amulets."""
+    if check.target is None:
+        return None
+    if check.enemies is None:
+        return check.target if check.target <= len(state.enemies) else None
+    if len(state.enemies) > check.enemies:
+        return None
+    x, _ = backend.layout.indexed_point("enemy_followers", check.enemies, check.target)
+    # Defence is on the right. The minimum spacing guarantees a unique match.
+    return next((i for i, badge in enumerate(state.enemies, 1) if x < badge < x + _MIN_BADGE_SPACING), None)
+
+
 def _ready(backend: MaaBackend, check: AttackCheck, state: AttackState) -> bool:
-    if check.target is not None and len(state.enemies) < check.target:
+    if check.target is not None and _target_badge(backend, check, state) is None:
         return False
     if (check.enemies is not None and (check.target is None or check.enemy_after is not None)
             and len(state.enemies) != check.enemies):
@@ -97,7 +144,7 @@ def _ready(backend: MaaBackend, check: AttackCheck, state: AttackState) -> bool:
         return False
     if check.health_after is not None and (state.health is None or state.health <= check.health_after):
         return False
-    return not check.retry_if_ready or _yellow_outline(backend, check, state)
+    return True
 
 
 def _describe(check: AttackCheck, state: AttackState | None) -> str:
@@ -117,12 +164,15 @@ def wait_attack_ready(backend: MaaBackend, check: AttackCheck, retry_of: AttackS
     deadline = time.monotonic() + 6
     previous = None
     current = None
-    while not backend.is_stopping():
-        current = _observe(backend, check, backend.capture_frame())
+    for frame in _attack_frames(backend, check, dismiss=retry_of is None):
+        current = _observe(backend, check, frame)
         if retry_of is not None and (current is None or not _can_retry(backend, check, retry_of, current)):
             raise SolutionError(f"第 {check.index} 步无法再次确认原盘面，取消补攻")
         if current is not None and _ready(backend, check, current):
-            if previous is not None and _same_board(previous, current):
+            # The yellow rim pulses independently of the board. Require it
+            # on the dispatch frame. A retry still checks every frame above.
+            if (previous is not None and _same_board(previous, current)
+                    and (not check.retry_if_ready or _yellow_outline(backend, check, current))):
                 return current
             previous = current
         else:
@@ -132,28 +182,42 @@ def wait_attack_ready(backend: MaaBackend, check: AttackCheck, retry_of: AttackS
     raise SolutionError(f"第 {check.index} 步攻击前未确认随从就位或可攻击，{_describe(check, current)}")
 
 
-def _target_change(backend: MaaBackend, target: int, before: AttackState, after: AttackState) -> bool:
+def _target_change(backend: MaaBackend, target: int, before: AttackState, after: AttackState,
+                   *, for_retry: bool = False) -> bool:
     # A non-lethal hit changes the defence numeral. A barrier absorbs the hit
     # without changing that number, but its blue ring disappears.
-    x = before.enemies[target - 1]
-    y = backend.layout.region("puzzle_enemy_badges")[1] + 17
+    old_x, new_x = before.enemies[target - 1], after.enemies[target - 1]
+    _, top, _, height = backend.layout.region("puzzle_enemy_badges")
+    y = top + height // 2
 
-    def digit(state: AttackState) -> np.ndarray:
+    def digit(state: AttackState, x: int) -> np.ndarray:
         return state.frame[y-15:y+15, x-12:x+12, :3].astype(np.float32)
 
-    def barrier(state: AttackState) -> int:
+    def barrier(state: AttackState, x: int) -> int:
         blue, green, red = state.frame[y-127:y+16, x-125:x+28, :3].astype(np.float32).transpose(2, 0, 1)
         return int(np.count_nonzero((blue > 200) & (blue > red * 1.8) & (blue > green * 1.1)))
 
-    delta = np.abs(digit(before) - digit(after)).mean(axis=2)
-    return (int(np.count_nonzero(delta > 45)) >= 180
-            or (barrier(before) >= 1500 and barrier(after) <= 500))
+    def changed_at(x: int) -> bool:
+        delta = np.abs(digit(before, old_x) - digit(after, x)).mean(axis=2)
+        return (int(np.count_nonzero(delta > 45)) >= 180
+                or (barrier(before, old_x) >= 1500 and barrier(after, x) <= 500))
+
+    # A translated numeral can differ at the original location. Conversely,
+    # a moving detection box alone must not turn an unchanged frame into a hit.
+    # Either discrepancy still vetoes an automatic second swipe.
+    fixed = changed_at(old_x)
+    if old_x == new_x:
+        return fixed
+    if for_retry:
+        return fixed or changed_at(new_x)
+    return fixed and changed_at(new_x)
 
 
 def _can_retry(backend: MaaBackend, check: AttackCheck, before: AttackState, current: AttackState) -> bool:
     return (check.retry_if_ready and check.target is not None and _same_board(before, current)
             and _yellow_outline(backend, check, current)
-            and not any(_target_change(backend, i, before, current) for i in range(1, len(before.enemies) + 1)))
+            and not any(_target_change(backend, i, before, current, for_retry=True)
+                        for i in range(1, len(before.enemies) + 1)))
 
 
 def _resolved(backend: MaaBackend, check: AttackCheck, before: AttackState, after: AttackState) -> bool:
@@ -165,10 +229,18 @@ def _resolved(backend: MaaBackend, check: AttackCheck, before: AttackState, afte
         return False
     if check.health_after is not None and after.health != check.health_after:
         return False
-    return (len(before.enemies) != len(after.enemies)
-            or (check.ally_after is not None and len(before.allies) != len(after.allies))
-            or (check.health_after is not None and before.health != after.health)
-            or _target_change(backend, check.target, before, after))
+    if len(before.enemies) != len(after.enemies):
+        return True
+    # When the solution specifies that all guards survive, losing the attacker
+    # to a different guard is not enough. Check the intended target below.
+    if check.enemy_after is None and (
+        (check.ally_after is not None and len(before.allies) != len(after.allies))
+        or (check.health_after is not None and before.health != after.health)
+    ):
+        return True
+    badge = _target_badge(backend, check, before)
+    return (badge is not None and badge == _target_badge(backend, check, after)
+            and _target_change(backend, badge, before, after))
 
 
 def wait_attack_result(backend: MaaBackend, check: AttackCheck, before: AttackState, timeout_ms: int) -> bool:
@@ -177,8 +249,7 @@ def wait_attack_result(backend: MaaBackend, check: AttackCheck, before: AttackSt
     previous = current = None
     retry = check.retry_if_ready
     unchanged = missing = 0
-    while not backend.is_stopping():
-        frame = backend.capture_frame()
+    for frame in _attack_frames(backend, check, dismiss=not check.final):
         current = _observe(backend, check, frame)
         if current is None:
             previous = None

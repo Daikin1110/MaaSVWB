@@ -1,12 +1,13 @@
 """Live list order using scripted OCR frames and the real batch journal."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 import re
 import sys
 import tempfile
 from types import SimpleNamespace
+from typing import Any
 import unittest
 from unittest.mock import Mock, patch
 
@@ -20,6 +21,7 @@ from pipeline_nodes import (
     PUZZLE_CATEGORY, PUZZLE_COMPLETED, PUZZLE_NAME, PUZZLE_REWARD_CLAIMED, PUZZLE_TAB,
 )
 from routine.batch import batch_plan, execute_batch
+from routine.device import InputBlocked
 from routine.journal import Journal
 from routine.runner import RoutineRunner
 from runtime.backend import MaaBackend
@@ -77,14 +79,88 @@ class PuzzleBatchTests(unittest.TestCase):
         return SimpleNamespace(hit=bool(hits), box=hits[0].box if hits else None,
                                all_results=inside, filtered_results=hits)
 
-    def batch(self, names, solve, *, auto=True):
-        plan = batch_plan(ROOT, "puzzle", ",".join(names), scan_puzzle_list=auto)
+    def batch(self, names, solve=None, *, auto=True, **options):
+        plan = batch_plan(ROOT, "puzzle", ",".join(names), scan_puzzle_list=auto, **options)
         with (tempfile.TemporaryDirectory() as folder, closing(Journal(Path(folder), plan, "offline")) as journal,
-              patch("routine.batch.run_solution", side_effect=solve)):
+              patch("routine.batch.run_solution", side_effect=solve) if solve else nullcontext()):
             run = RoutineRunner(plan, journal, lambda: False)
             ok = execute_batch(self.context, run, run.stopped)
             self.assertEqual(ok, run.finish(ok) == 0)
             return run
+
+    def test_batch_failure_options_are_bounded_and_puzzle_only(self):
+        invalid: list[dict[str, Any]] = [
+            {"puzzle_retries": -1}, {"puzzle_retries": 4}, {"puzzle_retries": True}, {"skip_failed_puzzles": 1},
+        ]
+        for options in invalid:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                batch_plan(ROOT, "puzzle", "puzzle_001", **options)
+        puzzle_only: list[dict[str, Any]] = [{"puzzle_retries": 1}, {"skip_failed_puzzles": True}]
+        for options in puzzle_only:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                batch_plan(ROOT, "tutorial", "tutorial_basic_battle_basics_play_card", **options)
+
+    def scripted_attempts(self, actions):
+        self.current = page(word("基本能力①", 240), word("【入场曲】", 369), word("【守护】【突进】【疾驰】吧！", 460))
+        self.backend.probe.return_value = True  # Back at the puzzle list after every attempt.
+        self.enterContext(patch("runtime.runner.MaaBackend", return_value=self.backend))
+        self.enterContext(patch("runtime.runner.emit_event"))
+        self.enterContext(patch("runtime.runner._play_solution", side_effect=actions))
+        return self.enterContext(patch("runtime.runner._enter_solution", return_value=True))
+
+    def test_auto_retries_the_same_id_before_scanning_the_remaining_rows(self):
+        first, second = "spec_basic_1_01", "puzzle_001"
+        enter = self.scripted_attempts([SolutionError("攻击未生效"), SolutionError("仍未生效"),
+                                        SolutionError("手牌数量不符"), None])
+        run = self.batch((second, first), puzzle_retries=1, skip_failed_puzzles=True)
+        self.assertEqual([c.args[2].id for c in enter.call_args_list], [first, first, second, second])
+        self.assertEqual([c.kwargs["visible_only"] for c in enter.call_args_list], [True, False, True, False])
+        self.assertTrue(all(c.kwargs["skip_completed"] and c.kwargs["require_list"]
+                            and not c.kwargs["allow_menu"] for c in enter.call_args_list))
+        self.assertEqual(run.state, "partial")
+        self.assertEqual(run.finish(False), 2)
+        self.assertEqual(run.results[first].state, "partial")
+        self.assertIn("仍未生效", run.results[first].message)
+        self.assertEqual(run.results[second].reason, "solved")
+        self.backend.tap.assert_not_called()
+
+    def test_manual_selection_can_skip_without_retry_or_stop_after_three_retries(self):
+        names = ("puzzle_001", "spec_basic_1_01")
+        enter = self.scripted_attempts([SolutionError("未通关"), None])
+        run = self.batch(names, auto=False, skip_failed_puzzles=True)
+        self.assertEqual([c.args[2].id for c in enter.call_args_list], list(names))
+        self.assertEqual([item.state for item in run.results.values()], ["partial", "succeeded"])
+        enter = self.scripted_attempts(SolutionError("未通关"))
+        run = self.batch(names, auto=False, puzzle_retries=3)
+        self.assertEqual([c.args[2].id for c in enter.call_args_list], [names[0]] * 4)
+        self.assertEqual([c.kwargs["allow_menu"] for c in enter.call_args_list], [True, False, False, False])
+        self.assertEqual([item.state for item in run.results.values()], ["failed", "skipped"])
+        self.assertEqual(run.state, "failed")
+
+    def test_stop_or_input_guard_prevents_recovery_even_with_skip_enabled(self):
+        def stop(*_):
+            self.context.tasker.stopping = True
+            raise SolutionError("已停止")
+
+        for error, state in ((InputBlocked("失去前台"), "blocked"), (stop, "cancelled")):
+            with self.subTest(state=state):
+                enter = self.scripted_attempts(error)
+                self.backend.is_stopping.side_effect = lambda: self.context.tasker.stopping
+                run = self.batch(("puzzle_001", "spec_basic_1_01"), auto=False,
+                                 puzzle_retries=3, skip_failed_puzzles=True)
+                self.assertEqual(run.state, state)
+                enter.assert_called_once()
+                self.backend.capture_frame.assert_not_called()
+                self.backend.tap.assert_not_called()
+
+    def test_unexpected_item_error_keeps_the_cause_and_does_not_skip_ahead(self):
+        first, second = "puzzle_001", "spec_basic_1_01"
+        with self.assertLogs(level="ERROR"):
+            run = self.batch((first, second), RuntimeError("识别服务中断"), auto=False, skip_failed_puzzles=True)
+        self.assertEqual(run.state, "failed")
+        self.assertIn("识别服务中断", run.reason)
+        self.assertEqual(run.results[first].message, run.reason)
+        self.assertEqual(run.results[second].state, "skipped")
 
     def test_top_row_plays_before_catalog_first_and_list_is_read_again_after_each_return(self):
         self.current = page(word("基本能力①", 240), expanded=False)
@@ -176,6 +252,54 @@ class PuzzleBatchTests(unittest.TestCase):
         self.assertEqual(self.backend.swipe.call_count, 2)
         self.assertTrue(all(c.args[1] > c.args[3] for c in self.backend.swipe.call_args_list))
         solve.assert_not_called()
+
+    def scroll_with_inertia(self, x, y, end_x, end_y, duration):
+        offset = round((end_y - y) * 1.5)
+        shifted = (word(hit.text, hit.box.y + offset, hit.box.x) for hit in self.current.words)
+        self.current = page(*shifted, top=False, shade=70)
+        return True
+
+    def test_single_search_reverses_at_end_without_skipping_a_group(self):
+        scanner = PuzzleListScanner(self.backend, ROOT, ("spec_enhance_royal_01",))
+        nav = PuzzleNavigator(self.backend, identity=scanner.entries["spec_enhance_royal_01"].identity)
+        self.current = page(word("爆能强化皇家护卫", 160), top=False)
+
+        def at_end(x, y, end_x, end_y, duration):
+            if y > end_y:
+                return True
+            return self.scroll_with_inertia(x, y, end_x, end_y, duration)
+
+        self.backend.swipe.side_effect = at_end
+        self.assertIsNotNone(nav.find_in_scroll_list(
+            PUZZLE_CATEGORY, "^爆能强化皇家护卫$", scanner.top, scanner.bottom, 8))
+        self.assertEqual(self.backend.swipe.call_count, 3)
+
+    def test_repositioning_keeps_numbered_header_visible_for_single_selection(self):
+        name = "spec_amulet_bishop_2_02"
+        scanner = PuzzleListScanner(self.backend, ROOT, (name,))
+        entry = scanner.entries[name]
+        assert entry.category is not None
+        nav = PuzzleNavigator(self.backend, identity=entry.identity)
+        self.current = page(word("护符主教②", 434), word("熟练运用护符主教吧！", 650))
+        self.backend.swipe.side_effect = self.scroll_with_inertia
+        self.assertTrue(nav.activate_category(
+            entry.category, scanner.top, scanner.bottom, 1, entry.identity.title_pattern))
+        self.backend.swipe.assert_called_once()
+        self.backend.tap.assert_not_called()
+
+    def test_batch_scroll_keeps_low_header_and_clipped_row_in_reach(self):
+        self.backend.swipe.side_effect = self.scroll_with_inertia
+        for name, group, title in (
+            ("spec_enhance_royal_02", word("爆能强化皇家护卫", 446), word("熟练运用爆能强化皇家护卫吧！", 662)),
+            ("spec_basic_1_02", word("基本能力①", 240), word("学习【超进化时】吧！", 586)),
+        ):
+            with self.subTest(name=name):
+                self.current = page(group, title)
+                self.backend.swipe.reset_mock()
+                scanner = PuzzleListScanner(self.backend, ROOT, (name,))
+                self.assertEqual(scanner.select_first((name,)).solution_id, name)
+                self.backend.swipe.assert_called_once()
+                self.backend.tap.assert_not_called()
 
     def test_long_group_can_continue_below_its_header_after_verified_skips(self):
         self.current = page(word("基本能力①", 240), word("完成", 330), word("【入场曲】", 369),
@@ -295,7 +419,7 @@ class PuzzleBatchTests(unittest.TestCase):
         row = PuzzleListScanner(self.backend, ROOT, ids).select_first(ids)
         self.assertEqual((row.solution_id, row.completed), (ids[0], False))
         self.backend.tap.assert_called_once_with(138, 421)
-        self.assertEqual([c.args[1] - c.args[3] for c in self.backend.swipe.call_args_list], [290, 170])
+        self.assertEqual([c.args[1] - c.args[3] for c in self.backend.swipe.call_args_list], [200, 120])
 
     def test_headerless_duplicate_cannot_certify_completion_after_an_overshoot(self):
         ids = ("spec_collaboration_1_02",)

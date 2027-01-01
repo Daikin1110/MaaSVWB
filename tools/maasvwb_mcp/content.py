@@ -124,8 +124,7 @@ def validate_manual(step: dict, category: str, layout: BoardLayout | None = None
     if not isinstance(step.get("action"), str) or step["action"] not in MANUAL:
         raise ValueError("交互调试只允许 play_card、attack、select_target 和 evolve")
     allowed = {"action", "target", "hand_count", "hand_index", "ally_count", "attacker_index",
-               "evolution_type", "expand_hand", "change_roi", "post_timeout_ms", "after_ms", "label",
-               "attack_result"}
+               "evolution_type", "expand_hand", "change_roi", "post_timeout_ms", "after_ms", "label"}
     if step.keys() - allowed:
         raise ValueError("交互动作包含未开放的字段")
     data = dict(id="debug", name="debug", category=category, reference_resolution=[1280, 720], steps=[step])

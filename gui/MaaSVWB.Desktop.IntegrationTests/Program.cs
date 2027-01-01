@@ -22,8 +22,8 @@ internal static partial class Program
         if (args is ["--test-desktop-instance", var id]) return DesktopInstanceChild(Guid.Parse(id));
         if (args.Length is 3 or 4 && args[0] == "--validate-decks")
             return ValidateDecks(args[1], args[2], args.ElementAtOrDefault(3));
-        if (args.Length != 2 && (args.Length != 3 || args[2] is not ("--tracker" or "--control" or "--windows" or "--android" or "--dungeon")))
-            throw new ArgumentException("Expected source root and Python executable, optionally --tracker, --control, --windows, --android or --dungeon");
+        if (args.Length != 2 && (args.Length != 3 || args[2] is not ("--tracker" or "--control" or "--windows" or "--android" or "--dungeon" or "--updates")))
+            throw new ArgumentException("Expected source root and Python executable, optionally --tracker, --control, --windows, --android, --dungeon or --updates");
         _source = Path.GetFullPath(args[0]);
         _python = Path.GetFullPath(args[1]);
         var control = new (string Name, Func<Task> Run)[]
@@ -56,9 +56,19 @@ internal static partial class Program
             ("dungeon profile discovery and shared deck selection", DungeonProfiles),
             ("dungeon deck from desktop settings to Python", DungeonDeckArguments),
             ("shared solution tab keeps puzzle and tutorial selections", SolutionTabSelection),
+            ("checked puzzles and tutorials reach the Runner in catalog order", SolutionMultiSelection),
             ("task logs separate failure reasons from traceback lines", LogFailureReasons),
             ("task log TXT and screenshot ZIP stay separate from daily history", TaskLogExport),
             ("solution, dungeon and tracker CLI routing", CategoryRouting),
+        };
+        var updates = new (string Name, Func<Task> Run)[]
+        {
+            ("settings maintenance and updates", MaintenanceTests.RunAsync),
+            ("Raw release catalog, API fallback and cancellation", DesktopUpdateTests.CatalogAsync),
+            ("GitHub update selection, download and confirmation", DesktopUpdateTests.DownloadAsync),
+            ("staged desktop, Runner and Agent checks before update", DesktopUpdateTests.RuntimeAsync),
+            ("portable update, backup and rollback", DesktopUpdateTests.InstallAsync),
+            ("update announcement appears once for the installed release", DesktopUpdateTests.NoticeAsync),
         };
         var tests = new (string Name, Func<Task> Run)[]
         {
@@ -67,11 +77,6 @@ internal static partial class Program
             ("interface language selection, wording and card titles", InterfaceLanguage),
             ("desktop settings, shortcuts and daily presets", DesktopOptions),
             ("single desktop across processes and admin hand-off", SingleDesktop),
-            ("settings maintenance and updates", MaintenanceTests.RunAsync),
-            ("GitHub update selection, download and confirmation", DesktopUpdateTests.DownloadAsync),
-            ("staged desktop, Runner and Agent checks before update", DesktopUpdateTests.RuntimeAsync),
-            ("portable update, backup and rollback", DesktopUpdateTests.InstallAsync),
-            ("update announcement appears once for the installed release", DesktopUpdateTests.NoticeAsync),
             ("arguments and Python events", ArgumentsAndEvents),
             ("disable by schedule ID with missing paths and retry after access denial", DisableSchedule),
             ("stderr and nonzero exit", ErrorExit),
@@ -83,8 +88,9 @@ internal static partial class Program
             ("concurrent run is rejected", ConcurrentRun),
             ("failed start permits a later run", FailedStart),
         };
-        tests = args.Length == 2 ? [windows[0], .. control, .. tests, .. dungeon, .. android, .. windows.Skip(1), .. TrackerTests]
-            : args[2] switch { "--control" => control, "--windows" => windows, "--android" => android, "--dungeon" => dungeon, _ => TrackerTests };
+        tests = args.Length == 2 ? [windows[0], .. control, .. tests, .. updates, .. dungeon, .. android, .. windows.Skip(1), .. TrackerTests]
+            : args[2] switch { "--control" => control, "--windows" => windows, "--android" => android,
+                "--dungeon" => dungeon, "--updates" => updates, _ => TrackerTests };
         var failures = 0;
         foreach (var test in tests)
         {
@@ -531,6 +537,12 @@ internal static partial class Program
             "Reordered queue or strategy lost");
         var fresh = new DailyProgress();
         Check(fresh.Status(0, false).Contains("未确认"), "Missing run_finished treated as success");
+        var failed = new DailyProgress();
+        var begin = new DailyEvent(1, "failed-run", 1, "run_started", "开始执行计划", null, null, null, null, DateTimeOffset.Now);
+        const string failure = "执行失败 · 资源加载失败";
+        Check(failed.Accept(begin) && failed.Accept(begin with { Seq = 2, Event = "run_finished", State = "failed", Message = failure })
+            && failed.Status(1, false) == failure && failed.Status(3, false).Contains("未确认")
+            && failed.Status(1, true) == "日常已停止", "Lost or misattributed a daily failure");
         var accepted = new List<long>();
         var code = await fixture.Service.RunAsync((fixture.Root, _python), new(Serial: "test"),
             new Execute("daily", DailyQueue: view.Snapshot(), DeckCode: "never-send"), fixture.Output.Enqueue,
@@ -824,6 +836,7 @@ internal static partial class Program
             const string activationHint = "请在游戏的「设置 → 对战」中取消勾选「启动前确认」。启动护符时若弹出「是否启动？」，助手会停止执行。";
             const string hoverHint = "请在游戏的「设置 → 操作 → 键盘按键设置 → 对战」中将「显示卡牌信息窗口」设为「鼠标悬停」，以便助手识别进化和超进化按钮。"
                 + "若卡牌信息持续挡住「结束回合」，助手会在点击前停止。";
+            const string dragHint = "请在同一页将「选择」设为「拖动」，以便助手出牌和攻击。";
             foreach (var tab in new[] { model.Puzzle, model.Tutorial })
                 Check(tab.ExecutionHint == $"{tab.Definition.ExecutionHint}\n{activationHint}",
                       $"Android {tab.Title} should explain activation without mouse controls");
@@ -837,8 +850,8 @@ internal static partial class Program
                 });
                 using var pc = new MainWindowViewModel(launchOnOpen: true);
                 foreach (var tab in new[] { pc.Puzzle, pc.Tutorial })
-                    Check(tab.ExecutionHint == $"{tab.Definition.ExecutionHint}\n{hoverHint}\n{activationHint}",
-                          $"Expected consecutive hover and activation instructions for {platform} {tab.Title}");
+                    Check(tab.ExecutionHint == $"{tab.Definition.ExecutionHint}\n{hoverHint}\n{dragHint}\n{activationHint}",
+                          $"Expected hover, drag and activation instructions for {platform} {tab.Title}");
             }
         }
         finally { SettingsStore.SettingsPath = previous; }

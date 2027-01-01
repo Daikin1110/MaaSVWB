@@ -15,6 +15,7 @@ from unittest.mock import patch
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "agent"))
 
+from pipeline_nodes import DISCARD_PROMPT, TUTORIAL_MULLIGAN_READY  # noqa: E402
 from solution_engine.attack import AttackCheck, AttackState  # noqa: E402
 from solution_engine.executor import SolutionExecutor  # noqa: E402
 from solution_engine.layout import BoardLayout  # noqa: E402
@@ -84,7 +85,10 @@ class FakeBackend:
     def capture_frame(self):
         return object()
 
-    def read_hand_count(self) -> int | None:
+    def wait_recognition_frame(self, pipeline_node: str, timeout_ms: int, interval_ms: int = 500):
+        return self.capture_frame() if self.wait_recognition(pipeline_node, timeout_ms, interval_ms) else None
+
+    def read_hand_count(self, *, frame=None) -> int | None:
         return self.hand_counts.pop(0) if self.hand_counts else None
 
     def wait_hand_card_cost(self, count: int, index: int, cost: int) -> bool:
@@ -121,7 +125,8 @@ class FakeBackend:
 
     def tap_recognition(
         self, pipeline_node: str, timeout_ms: int, interval_ms: int = 250,
-        *, expected_text: str | None = None, on_timeout: Callable[[], None] | None = None,
+        *, expected_text: str | None = None, text_node: str | None = None,
+        on_timeout: Callable[[], None] | None = None,
     ) -> bool:
         self.calls.append(
             ("tap_recognition", pipeline_node, timeout_ms, interval_ms)
@@ -207,11 +212,20 @@ class SolutionEngineTests(unittest.TestCase):
         self.assertEqual(
             backend.calls,
             [
-                ("tap", 1150, 360),
+                ("tap_recognition", TUTORIAL_MULLIGAN_READY, 3_000, 200),
                 ("tap", 1165, 515),
                 ("tap", 1170, 320),
             ],
         )
+
+    def test_resuming_at_mulligan_confirmation_rechecks_the_button(self) -> None:
+        solution = SolutionRepository.for_project(PROJECT_ROOT).load("tutorial_basic_battle_basics_mulligan")
+        backend = FakeBackend()
+        with patch.object(backend, "tap_recognition", return_value=False) as confirm:
+            with self.assertRaisesRegex(SolutionError, "第 2 步换牌确认失败"):
+                SolutionExecutor(backend, layout=self.layout).execute(solution, start_step=2)
+        confirm.assert_called_once_with(TUTORIAL_MULLIGAN_READY, 3_000, 200)
+        self.assertEqual(backend.calls, [])
 
     def test_mulligan_without_replacements_is_rejected_when_loading(self) -> None:
         with self.assertRaisesRegex(SolutionError, "mulligan 需要"):
@@ -309,7 +323,7 @@ class SolutionEngineTests(unittest.TestCase):
 
     def test_pending_hand_selection_checks_count_before_clicking(self) -> None:
         solution = Solution.from_dict({
-            "id": "discard", "name": "discard", "category": "puzzle",
+            "id": "select", "name": "select", "category": "puzzle",
             "reference_resolution": [1280, 720],
             "steps": [{"action": "select_hand_card", "hand_index": 2, "hand_count": 2}],
         })
@@ -319,12 +333,37 @@ class SolutionEngineTests(unittest.TestCase):
             SolutionExecutor(backend, layout=self.layout).execute(solution)
         self.assertEqual(backend.calls, [])
         backend.hand_counts = [2]
-        SolutionExecutor(backend, layout=self.layout).execute(solution)
+        with patch.object(backend, "wait_recognition", return_value=False) as wait:
+            SolutionExecutor(backend, layout=self.layout).execute(solution)
+        wait.assert_not_called()
         self.assertEqual(backend.calls, [("tap", 760, 360)])
         solution.steps[0]["source_hand_count"] = 3
         backend.hand_counts = [3]
         SolutionExecutor(backend, layout=self.layout).execute(solution)
         self.assertEqual(backend.calls[-1], ("tap", 760, 360))
+
+    def test_discard_requires_the_prompt_even_when_the_hand_count_matches(self) -> None:
+        solution = SolutionRepository.for_project(PROJECT_ROOT).load("spec_discard_dragon_01")
+        backend = FakeBackend()
+        backend.hand_counts = [2, 2]
+        executor = SolutionExecutor(backend, layout=self.layout)
+        with patch.object(backend, "wait_recognition_frame", return_value=None) as wait:
+            with self.assertRaisesRegex(SolutionError, "第 2 步未识别到弃牌提示"):
+                executor.execute(solution, start_step=2)
+        wait.assert_called_once_with(DISCARD_PROMPT, 5_000, 200)
+        self.assertEqual(backend.calls, [])
+        with patch("solution_engine.executor.time.sleep"):
+            executor.execute_checked_step(solution, solution.steps[1], 2)
+        self.assertEqual(backend.calls, [("tap", 510, 360)])
+
+    def test_discard_flag_only_accepts_booleans_on_single_hand_selection(self) -> None:
+        for action, discard in (("select_hand_card", 1), ("select_hand_cards", True), ("play_card", False)):
+            with self.subTest(action=action), self.assertRaisesRegex(SolutionError, "discard"):
+                Solution.from_dict({
+                    "id": "invalid_discard", "name": "discard", "category": "puzzle",
+                    "reference_resolution": [1280, 720],
+                    "steps": [{"action": action, "hand_index": 1, "hand_count": 2, "discard": discard}],
+                })
 
     def test_targeted_spell_reexpands_hand_before_next_card(self) -> None:
         solution = Solution.from_dict(
@@ -374,6 +413,22 @@ class SolutionEngineTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(SolutionError, "hand_cost"):
                 Solution.from_dict(dict(id="bad_cost", name="bad cost", category="puzzle",
                                         reference_resolution=[1280, 720], steps=[card | invalid]))
+
+    @patch("solution_engine.executor.time.sleep")
+    def test_mars_uses_the_observed_hand_after_the_first_knight_attacks(self, _sleep) -> None:
+        solution = SolutionRepository(self.solution_dir).load("spec_collaboration_2_02")
+        for expanded in (True, False):
+            with self.subTest(expanded=expanded):
+                backend = FakeBackend()
+                backend.hand_counts = [3]
+                backend.hand_expanded_states = [expanded]
+                executor = SolutionExecutor(backend, layout=self.layout, pc_mouse=True)
+                executor.execute_checked_step(solution, solution.steps[3], 4)
+                expand = [] if expanded else [("tap", *self.layout.fixed_point("hand_expand"))]
+                self.assertEqual(backend.calls, [
+                    *expand, ("wait_hand_card_cost", 3, 1, 1),
+                    ("swipe", *self.layout.indexed_point("hand", 3, 1), *self.layout.fixed_point("play_area"), 350),
+                ])
 
     @patch("solution_engine.executor.time.sleep")
     def test_barbaros_checks_the_generated_card_after_expanding_before_dragging(self, sleep) -> None:

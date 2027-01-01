@@ -5,16 +5,18 @@ from pathlib import Path
 import re
 from typing import Iterable
 
-from daily.dungeon_deck import active_format, deck_dialog_text, deck_label, visible_decks
+from daily.dungeon_deck import active_format, deck_decide_button, deck_dialog_text, deck_label, visible_decks
+from daily.dungeon_pages import dungeon_intro, scrolled_list
 from daily.park_board import read_board
 from daily.park_pages import read_activity
-from daily.reward_pages import read_rewards
+from daily.reward_pages import pass_entry, read_rewards
 from daily.screen import DIALOG_DANGER, LineReader, Mission, Point, Screen, Word, unique_button
 from daily.session import ACCOUNT_LINK, DOWNLOAD, OPTIMIZE, RECONNECT, TITLE, boot_scene
 from routine import Platform, digest
 from solution_engine.layout import BoardLayout
 
 COMPUTER_LABELS = {"电脑对战", "电脑對战"}
+_PACK_CONFLICT = re.compile("取消|确认|确定|支付|消费|消耗|充值|钻石|水晶|金币|卢比|卡包券|收费|付费|扣除|花费|点券")
 LEGACY_DEFER_LABELS = {
     "稍后", "稍後", "稍后检测", "稍後檢測", "稍后再说", "稍後再說", "稍后再试", "稍後再試",
     "暂不检测", "暫不檢測", "以后再说", "以後再說", "晚点再说", "晚點再說",
@@ -36,12 +38,17 @@ def read_mission(words: list[Word]) -> Mission:
         amounts = [w for w in words if 340 <= w.center[1] <= 425 and re.fullmatch(r"\d{1,3}金币", w.text)]
         if len(amounts) == 1 and amounts[0].score >= 0.95 and amounts[0].center[1] <= 410:
             coins = int(amounts[0].text[:-2])
+        vials = [w for w in words if 340 <= w.center[1] <= 425 and re.fullmatch(r"乙太\d{1,4}个", w.text)]
+        # On HD the amount on the right icon can be detected separately from 乙太80个.
+        vial = vials[0] if len(vials) == 1 and vials[0].score >= .95 and 390 <= vials[0].center[1] <= 415 else None
         # Only discard known reward previews. A qualifier or cost on a separate
         # line must not turn a conditional goal into an unconditional one.
         words = [w for w in words if not (
             (248 <= w.center[1] <= 290 and re.fullmatch("[-－—一]?奖励[-－—一]?", w.text))
             or (335 <= w.center[1] <= 355 and coins is not None and w.text in {str(coins), f"×{coins}"})
-            or w in amounts or (340 <= w.center[1] <= 425 and re.fullmatch(r"乙太\d{1,4}个", w.text))
+            or (vial and 335 <= w.center[1] <= 355 and 65 <= w.center[0] - vial.center[0] <= 100
+                and w.score >= .95 and w.text.removeprefix("×") == vial.text[2:-1])
+            or w in amounts or w in vials
         )]
     confidence = min((w.score for w in words), default=0)
     text = [w.text for w in words]
@@ -208,6 +215,9 @@ class Reader:
         def has(key: str, pattern: str) -> bool:
             return any(re.fullmatch(pattern, w.text) for w in region(key))
 
+        def reread(key: str) -> list[Word]:
+            return read_line(self.regions[key]) if read_line else []
+
         ids = [m[1] for w in region("account", 0.95) if (m := re.search(r"ID(\d{12})$", w.text))]
         account = digest(ids[0]) if len(ids) == 1 else ""
 
@@ -316,7 +326,7 @@ class Reader:
             if re.search("消费|支付|消耗|充值|确认购买|确定匹配|匹配中|开始匹配|加入房间", middle):
                 return screen("blocked")
             return activity
-        rewards = read_rewards(screen("unknown"), region, nav_lit, cues)
+        rewards = read_rewards(screen("unknown"), region, nav_lit, cues, reread)
         if "park_board_dimmed" in cues and (not rewards or rewards.page == "park_bingo"):
             # Wait out a fade or overlay. A verified key receipt above the board takes precedence.
             return screen("unknown", "loading")
@@ -353,19 +363,39 @@ class Reader:
             change = unique_button(actions, {"免费变更"})
             return screen("change_dialog", "free", change) if change else screen("blocked")
         if (not nav_lit and has("dialog_title", "(每日)?登录奖励")
-                and has("dialog_text", "获取今天的免费卡包吧[！!]") and not danger):
-            return screen("login", "pack_link", unique_button(actions, {"立刻前往"}))
+                and has("dialog_text", "获取今天的免费卡包吧[！!]")):
+            visit = unique_button(actions, {"立刻前往"})
+            if danger or _PACK_CONFLICT.search(middle) or len(actions) > 1:
+                return screen("blocked")
+            if not visit or abs(visit[0] - 640) > 60:
+                return screen("unknown", "loading")
+            return screen("login", "pack_link", visit)
         if has("title", "购买卡包") and has("details", "详情"):
             offers = region("pack_actions", 0)
-            if (nav_lit and len(offers) == 2 and unique_button(offers, {"登录奖励"})
-                    and unique_button(offers, {"免费购买"}) and not re.search("取消|确认|消耗|钻石|卡包券", middle)):
-                return screen("packs", "login_pack", unique_button(offers, {"免费购买"}))
+            outside = "".join(w.text for w in dialog_words if w not in offers)
+            if nav_lit and _PACK_CONFLICT.search(outside):
+                return screen("blocked")
+            if nav_lit and has("dialog_title", "购买卡包"):
+                return screen("unknown", "loading")
+            login = unique_button(offers, {"登录奖励"})
+            buy = unique_button(offers, {"免费购买"})
+            tabs = has("nav_home", "主界面") and has("nav_shop", "商店")
+            if (nav_lit and tabs and len(offers) == 2 and offers == actions and login and buy
+                    and abs(login[0] - buy[0]) <= 24 and 15 <= buy[1] - login[1] <= 45
+                    and not DIALOG_DANGER.search(outside)):
+                return screen("packs", "login_pack", buy)
             if (not nav_lit and has("dialog_title", "购买卡包")
                     and any(w.score >= 0.97 and re.fullmatch("可以免费购买1包[一-龥·]{2,16}卡包。", w.text)
                             for w in region("dialog_text"))
-                    and not re.search("支付|消费|消耗|钻石|水晶|金币|卡包券|收费|付费|扣除|兑换", middle)
-                    and len(offers) == 1):
-                return screen("login_pack_confirm", "free_one", unique_button(offers, {"免费购买"}))
+                    and not _PACK_CONFLICT.search(middle) and "兑换" not in middle
+                    and len(offers) == 1 and offers == actions and buy and abs(buy[0] - 640) <= 60):
+                return screen("login_pack_confirm", "free_one", buy)
+            # During the fade the regular shop can be readable before the card
+            # receipt appears. Only ignore prices inside the verified offer row.
+            if (not nav_lit and tabs and has("pack_actions", "限购1包")
+                    and _regular_pack_shop(offers, region("pack_coupon_icon", 0))
+                    and not DIALOG_DANGER.search(outside) and not _PACK_CONFLICT.search(outside)):
+                return screen("unknown", "loading")
         if (has("pack_animation", "心?点击心?") and not has("nav_home", "主界面")
                 and not has("nav_shop", "商店") and not danger):
             # Flashes from the book can illuminate all four navigation crops.
@@ -375,8 +405,12 @@ class Reader:
             status = "skip_verified" if "pack_skip" in cues and isolated else "skip"
             return screen("pack_animation", status, self.points["skip_pack_animation"])
         if not nav_lit and has("deck_title", "获得卡牌"):
-            if not danger:
-                return screen("login_pack_result", "received", unique_button(region("pack_animation"), {"好的"}))
+            if not danger and not _PACK_CONFLICT.search(middle):
+                ok = unique_button(region("pack_animation"), {"好的"})
+                footer = [w for w in overlay_actions if w.center[1] >= self.regions["pack_animation"][1]]
+                if ok and abs(ok[0] - 640) <= 60 and len(footer) == 1 and footer[0].center == ok:
+                    return screen("login_pack_result", "received", ok)
+                return screen("unknown", "loading")
             # The store behind the fading-in receipt can still be readable.
             if has("pack_actions", "用?卡包券购买") and not re.search("确认|取消|充值|支付|消耗", middle):
                 return screen("unknown")
@@ -405,6 +439,9 @@ class Reader:
             return screen("park", "menu", point)
         close = unique_button(actions, {"关闭", "返回主页"})
         if not nav_lit:
+            if not solo_target and not danger and has("dialog_title", "地城试炼"):
+                if intro := dungeon_intro(screen("unknown"), region):
+                    return intro
             if (has("deck_title", "选择牌组[·・]?地城试炼")
                     or "".join(w.text for w in sorted(region("deck_title"), key=lambda w: w.center[0])) == "选择牌组地城试炼"):
                 if re.search("确认|取消|关闭|决定|充值|兑换", middle):
@@ -427,21 +464,32 @@ class Reader:
                     return screen("blocked")
                 if not label:
                     return screen("deck_confirm", "unavailable")
-                return screen("deck_confirm", "ready", unique_button(region("deck_buttons"), {"决定"}),
-                              deck_name=label[0])
+                decide = deck_decide_button(region("deck_buttons", .45), self.regions["deck_decide"], read_line)
+                return screen("deck_confirm", "ready", decide, deck_name=label[0])
         if has("title", "地城试炼") and has("nav_solo", "单人模式"):
             if danger or re.search("确认|取消|关闭|注意事项|公告|维护中|重新连接", middle):
                 return screen("blocked")
+
+            def unselected() -> Screen:
+                unknown = screen("unknown")
+                if solo_target or not nav_lit or "dungeon_tab_lit" not in cues:
+                    return unknown
+                return scrolled_list(unknown, region)
+
             # Standalone trials use the current floor. Daily missions require floor one.
             if solo_target == "dungeon":
                 if not has("floor_row" if self.windows_hd else "floor", r"第\d+[层層]"):
-                    return screen("unknown")
+                    return unselected()
             elif not has("floor", "第1层"):
-                return screen("unknown")
+                return unselected()
             if has("selected_stage", "关卡1") and has("solo_options", "通关奖励"):
                 return screen("stage", "ready", unique_button(region("dungeon_challenge"), {"挑战"}))
-            if nav_lit and has("first_stage", "关卡1") and not has("first_stage", ".*解锁.*"):
-                return screen("dungeon", "ready", self.points["dungeon_first"])
+            first = [w for w in region("first_stage") if w.text == "关卡1"]
+            if nav_lit and len(first) == 1 and not has("first_stage", ".*解锁.*"):
+                # The tap point is fixed. Compare the actual label across frames
+                # so entering the crop during a drag does not look like a stop.
+                return Screen("dungeon", frame, captured, account, status="ready", button=self.points["dungeon_first"],
+                              dungeon_row=(("关卡1", first[0].center),))
             # Closing the stage panel can leave the list scrolled. The old
             # centre point now lies on locked stage 2.
             if (nav_lit and not self.windows_hd and not re.search("通关奖励|挑战", middle)
@@ -463,7 +511,7 @@ class Reader:
             if self.windows_hd and nav_lit and solo_target == "dungeon" and not re.search("通关奖励|挑战", middle):
                 if current := _current_stage(all_words):
                     return screen("dungeon", "ready", current)
-            return screen("unknown")
+            return unselected()
         for mode, names in (("practice", {"练习", "练习对战"}), ("quest", {"单人任务", "Quest"}),
                             ("dungeon", {"地城试炼"})):
             if not nav_lit and mode != "dungeon":
@@ -490,9 +538,22 @@ class Reader:
                 return screen("notice", "dismiss", close)
             return screen("unknown")
 
-        if (not has("nav_home", "主界面") or not has("nav_shop", "商店")
+        if (not has("nav_home", "主界面")
                 or re.search(r"确认|取消|关闭|注意事项|登录奖励|点击空白|公告|维护中|重新连接", middle)):
             return screen("unknown")
+        home = has("level", "收藏等级") and has("pass", "对战通行证.*")
+        if not has("nav_shop", "商店"):
+            # At 1152x648 the detector can split 商店 or leave only 店. A
+            # fragment is never enough without the complete same-frame crop.
+            shop = [w.text for w in sorted(region("nav_shop", 0), key=lambda w: w.center[0])]
+            if (not (solo_target or (home and not danger))
+                    or shop not in ([], ["商"], ["店"], ["商店"], ["商", "店"])
+                    or not unique_button(region("nav_home"), {"主界面"})
+                    or not unique_button(region("nav_solo"), {"单人模式"})):
+                return screen("unknown")
+            hits = reread("nav_shop_label")
+            if len(hits) != 1 or hits[0].text != "商店" or not .95 <= hits[0].score <= 1:
+                return screen("unknown")
         if solo_target:
             if danger or not has("nav_solo", "单人模式"):
                 return screen("unknown")
@@ -538,7 +599,7 @@ class Reader:
             if any(re.search("购买|券|消费|消耗|限购|钻石|水晶|金币|卢比|付费|价格|[0-9]", label) for label in other):
                 return screen("packs", "paid")
             return screen("packs", "unknown")
-        if has("level", "收藏等级") and has("pass", "对战通行证.*"):
+        if home:
             if has("home_center", ".{2,}"):
                 return screen("unknown")
             if solo_target:
@@ -546,8 +607,7 @@ class Reader:
             options = []
             if "gift_icon" in cues:
                 options.append(("gift_box", self.points["open_gift_box"]))
-            passes = [w for w in region("pass", 0.95) if re.fullmatch(r"对战通行证(?:第\d+赛季)?", w.text)]
-            if len(passes) == 1:
-                options.append(("free_pass", passes[0].center))
+            if point := pass_entry(region("pass", .45), read_line):
+                options.append(("free_pass", point))
             return Screen("home", frame, captured, account, options=tuple(options))
         return screen("unknown")

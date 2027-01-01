@@ -5,9 +5,10 @@ from dataclasses import replace
 import re
 from typing import Callable
 
-from daily.screen import Screen, Word, unique_button
+from daily.screen import LineReader, Point, Screen, Word, unique_button
 
 Region = Callable[[str, float], list[Word]]
+Reread = Callable[[str], list[Word]]
 _EXPIRY = re.compile(
     r"(?:剩余时间|剩余|还剩|领取期限|距离结束|活动剩余时间)[:：♀]?"
     r"((?:\d{1,3}(?:天|小时|分钟|分)){1,3}|\d{1,2}[/月]\d{1,2}日?(?:\d{1,2}:\d{2})?)"
@@ -19,7 +20,33 @@ def _expiry(words: list[Word]) -> str:
     return " · 期限 " + times.pop() if len(times) == 1 else ""
 
 
-def read_rewards(base: Screen, region: Region, nav_lit: bool, cues: frozenset[str]) -> Screen | None:
+def pass_entry(words: list[Word], read_line: LineReader | None) -> Point | None:
+    """A reread may open the pass, never authorize a reward claim."""
+    labels = [w for w in words if "通行证" in w.text]
+    if len(labels) != 1 or not re.fullmatch(r"对战通行证(?:第[0-9]+赛季)?", labels[0].text):
+        return None
+    label = labels[0]
+    if label.score >= .95:
+        return label.center
+    # The seasonal banner can be one row lower. Keep its detected tap point.
+    x, y = label.center
+    if read_line and label.score >= .90 and abs(x - 179) <= 10 and 190 <= y <= 270:
+        hits = read_line((x - 95, y - 14, 190, 30))
+        if len(hits) == 1 and hits[0].text == label.text and .95 <= hits[0].score <= 1:
+            return label.center
+    return None
+
+
+def _confirm_season(region: Region, reread: Reread) -> bool:
+    candidates = region("pass_season", .45)
+    if (len(candidates) != 1 or candidates[0].score < .90
+            or not re.fullmatch(r"第[0-9]+赛季", candidates[0].text)):
+        return False
+    hits = reread("pass_season")
+    return len(hits) == 1 and hits[0].text == candidates[0].text and .95 <= hits[0].score <= 1
+
+
+def read_rewards(base: Screen, region: Region, nav_lit: bool, cues: frozenset[str], reread: Reread) -> Screen | None:
     titles = {w.text for w in region("panel_header", 0.95)}
     main = {w.text for w in region("title", 0.95)}
     seasons = [m[1] for s in titles if (m := re.fullmatch(r"对战通行证第(\d+)赛季开启[!！]", s))]
@@ -51,7 +78,12 @@ def read_rewards(base: Screen, region: Region, nav_lit: bool, cues: frozenset[st
         if (nav_lit or unsafe or re.search("领取|购买|取消|确认|解锁|升级|付费|钻石", text)
                 or "【对战通行证】是根据通行证等级获得相应奖励的功能。" not in labels
                 or "通过在线对战收集点数，提升等级获得奖励吧！" not in labels
-                or len(controls) != 1 or not ok or abs(ok[0] - 640) > 60):
+                or len(controls) != 1 or abs(controls[0].center[0] - 640) > 60):
+            return replace(base, page="blocked")
+        if not ok:
+            # Punctuation can appear during the fade. Wait for an exact button.
+            if re.fullmatch(r"[.。]?好的[：:]?", controls[0].text):
+                return replace(base, page="unknown", status="loading")
             return replace(base, page="blocked")
         return replace(base, page="pass_intro", status="dismiss", button=ok)
     # Full-screen receipts share the pack animation's bottom hint. Never
@@ -59,15 +91,18 @@ def read_rewards(base: Screen, region: Region, nav_lit: bool, cues: frozenset[st
     if (("领取结果" in titles or "已领取以下奖励。" in labels)
             and any(re.fullmatch("心?点击心?", w.text) for w in region("pack_animation", 0.45))):
         hint = region("park_receipt_hint", 0.45)
-        if (nav_lit or unsafe or re.search("购买|兑换|取消|确认|确定|开启宝箱|打开宝箱|钻石", text)
-                or len(hint) != 1):
+        if (unsafe or len(hint) != 1 or re.search("购买|兑换|取消|确认|确定|开启宝箱|打开宝箱|钻石", text)):
             return replace(base, page="blocked")
         point = unique_button(hint, {"点击"})
-        if (point and "任务" in main and "领取结果" in titles and "已领取以下奖励。" in labels
-                and unique_button(region("park_receipt_item", 0.95), {"宝箱钥匙"})
-                and unique_button(region("park_tasks_tab", 0.95), {"乐园任务"})):
-            return replace(base, page="park_receipt", status="received", button=point)
-        return replace(base, page="unknown")
+        if (point and (not nav_lit or "park_receipt_nav_dark" in cues)
+                and "任务" in main and "领取结果" in titles and "已领取以下奖励。" in labels
+                and unique_button(region("park_receipt_item", 0.95), {"宝箱钥匙"})):
+            tab = region("park_tasks_tab", 0.84)
+            if unique_button(tab, {"乐园任务"}):
+                return replace(base, page="park_receipt", status="received", button=point)
+            if len(tab) == 1 and tab[0].text in {"园任务", "乐园任务"}:
+                return replace(base, page="unknown", status="loading")
+        return replace(base, page="blocked" if nav_lit else "unknown")
     # Only navigate out if the run started on an event or bingo page.
     if ("庆典一览" in main and "前往" in labels and region("events_list", 0.95)
             and not labels & {"确认", "取消", "关闭", "确认购买", "确定"}):
@@ -102,7 +137,9 @@ def read_rewards(base: Screen, region: Region, nav_lit: bool, cues: frozenset[st
                                     for s in labels) or labels & {"没有礼物", "暂无礼物", "没有可领取的礼物", "礼物箱为空"})
     gift = gift or ("礼物" in main and {"礼物", "领取记录"} <= gift_tabs
                     and any("超过期限的礼物" in t for t in gift_tabs))
-    free = "对战通行证" in titles and any(re.fullmatch("免费奖励|普通奖励|免费通行证|第[0-9]+赛季", s) for s in labels)
+    pass_label = any(re.fullmatch("免费奖励|普通奖励|免费通行证|第[0-9]+赛季", s) for s in labels)
+    pass_tasks = nav_lit and "对战通行证任务" in labels
+    free = "对战通行证" in titles and (pass_label or pass_tasks)
     if not gift and not free:
         return None
     if (gift and free) or unsafe or labels & {"确认", "取消", "确定", "领取确认", "获得奖励", "获得道具"}:
@@ -127,9 +164,13 @@ def read_rewards(base: Screen, region: Region, nav_lit: bool, cues: frozenset[st
         split_tracks = {"一般", "通行证"} <= normal_row and {"高级", "通行证"} <= premium_row
         # In this layout '已领取' is sometimes detected as '领取'. Disabled
         # bulk action + both labelled tracks is evidence of no claimable reward.
-        if (split_tracks and "对战通行证任务" in labels and "pass_disabled" in cues
-                and nav_lit and not manual):
+        if (split_tracks and pass_tasks and "pass_disabled" in cues and not manual
+                and (pass_label or _confirm_season(region, reread))):
             return replace(base, page="free_pass", status="empty", options=options)
+        # A weak season can only confirm an empty pass. Wait for a clearer
+        # frame instead of offering a claim or falling back to the Home menu.
+        if not pass_label:
+            return replace(base, page="unknown", status="loading")
         empty = labels & {"暂无可领取的免费奖励", "免费奖励已全部领取", "免费奖励已领取", "没有可领取的免费奖励"}
         button = unique_button(controls, {"领取免费奖励", "领取全部免费奖励", "免费奖励一键领取"})
         if not button and not split_tracks and not re.search("付费|购买|高级|豪华|升级|白金|有偿|解锁|钻石", text):

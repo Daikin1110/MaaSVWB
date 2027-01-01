@@ -16,8 +16,8 @@ sys.path.insert(0, str(PROJECT_ROOT / "agent"))
 
 from pipeline_nodes import (  # noqa: E402
     BATTLE_END_CONFIRM, BATTLE_HAND_COST, BATTLE_PLAYER_TURN, CURRENT_ENERGY, CURRENT_HAND_COUNT,
-    END_TURN_CARD_INFO,
-    PUZZLE_DIALOG, PUZZLE_LIST, PUZZLE_OPERABLE, PUZZLE_TAB, PUZZLE_TIPS,
+    DISCARD_PROMPT, END_TURN_CARD_INFO, FUSION_CARD_NAME, NAMED_FUSE_BUTTON,
+    PUZZLE_DIALOG, PUZZLE_LIST, PUZZLE_OPENING, PUZZLE_OPERABLE, PUZZLE_TAB, PUZZLE_TIPS, TUTORIAL_ADVANCE,
 )
 from routine import Platform  # noqa: E402
 from routine.device import DeviceLease, uses_pc_mouse  # noqa: E402
@@ -81,6 +81,58 @@ class SolutionRuntimeTests(unittest.TestCase):
                     replay.assert_not_called()
 
     @patch("runtime.backend.time.sleep")
+    def test_artifact_fusion_requires_the_intended_card_before_selecting_materials(self, _sleep):
+        puzzle = SolutionRepository.for_project(PROJECT_ROOT).load("unlimited_artifact_02")
+        for index, name in enumerate(("未来核心", "攻击创造物"), 1):
+            backend, _, controller = self.make_backend([])
+            controller.post_touch_move = MagicMock(return_value=_SuccessfulJob())
+            backend.context.run_recognition.side_effect = None
+            backend.context.run_recognition.return_value = SimpleNamespace(hit=False)
+            with (
+                self.subTest(index=index),
+                patch.object(backend, "read_hand_count", return_value=8 - index),
+                patch.object(backend, "hand_is_expanded", return_value=True),
+                patch("runtime.backend.uses_pc_mouse", return_value=True),
+                patch("runtime.backend.time.monotonic", side_effect=(i / 5 for i in range(100))),
+                self.assertRaisesRegex(SolutionError, f"第 {index} 步.*{name}"),
+            ):
+                SolutionExecutor(backend, layout=backend.layout, pc_mouse=True).execute(puzzle, start_step=index)
+            backend.context.run_recognition.assert_called_with(
+                NAMED_FUSE_BUTTON, ANY, {FUSION_CARD_NAME: {"expected": name}},
+            )
+            controller.post_click.assert_not_called()
+
+    @patch("runtime.backend.time.sleep")
+    def test_discard_validates_the_hand_on_the_prompt_frame(self, _sleep):
+        solution = Solution.from_dict(dict(
+            id="discard", name="弃牌", category="puzzle", reference_resolution=[1280, 720],
+            steps=[dict(action="select_hand_card", hand_count=2, hand_index=2, discard=True)],
+        ))
+        for old, current in ((1, 2), (2, 1)):
+            with self.subTest(old=old, current=current):
+                backend, _, controller = self.make_backend([])
+                transition, prompt = object(), object()
+                backend.capture_frame = MagicMock(side_effect=[transition, prompt])
+
+                def recognize(node, frame, _override):
+                    if node == DISCARD_PROMPT:
+                        return SimpleNamespace(hit=frame is prompt)
+                    self.assertEqual(node, CURRENT_HAND_COUNT)
+                    count = current if frame is prompt else old
+                    return SimpleNamespace(hit=True, best_result=SimpleNamespace(text=str(count)))
+
+                backend.context.run_recognition.side_effect = recognize
+                executor = SolutionExecutor(backend, layout=backend.layout)
+                if current == 2:
+                    executor.execute(solution)
+                    controller.post_click.assert_called_once_with(*backend.layout.indexed_point("hand_choices", 2, 2))
+                else:
+                    with self.assertRaisesRegex(SolutionError, "只有 1 张"):
+                        executor.execute(solution)
+                    controller.post_click.assert_not_called()
+                backend.context.run_recognition.assert_called_with(CURRENT_HAND_COUNT, prompt, {})
+
+    @patch("runtime.backend.time.sleep")
     def test_failed_selection_confirmation_blocks_the_next_step(self, _sleep):
         backend, _, controller = self.make_backend([])
         solution = Solution.from_dict(dict(
@@ -89,8 +141,8 @@ class SolutionRuntimeTests(unittest.TestCase):
                    dict(action="tap", point=[1, 1])],
         ))
         button = SimpleNamespace(hit=True, box=SimpleNamespace(x=200, y=300, w=100, h=50))
-        # 选牌窗口、可用状态和提交按钮都已识别，随后无法确认窗口消失。
-        backend.context.run_recognition.side_effect = [button, button, button] + [None] * 10
+        # 已识别选牌窗口和亮起的提交按钮，随后无法确认窗口消失。
+        backend.context.run_recognition.side_effect = [button, button] + [None] * 10
         with (
             patch.object(backend, "read_hand_count", return_value=3),
             patch("runtime.backend.time.monotonic", side_effect=range(100)),
@@ -367,6 +419,7 @@ class SolutionRuntimeTests(unittest.TestCase):
             skip_completed=True,
             reset_before_execute=False,
             start_step=1,
+            puzzle_retries=0,
             checkpoint=None,
             before_first_input=ANY,
         )
@@ -391,6 +444,24 @@ class SolutionRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(SolutionError, "停止调试重置"):
             reset_puzzle_for_debug(backend, backend.layout, MagicMock(repeated=False))
         controller.post_click.assert_not_called()
+
+    @patch("runtime.backend.time.sleep")
+    def test_puzzle_opening_cannot_advance_on_a_list_or_failed_list_probe(self, _sleep):
+        backend, _, controller = self.make_backend([])
+        # A white marker on the list passes the dialogue arrow recognizer.
+        frames = iter(("list", "unknown", "dialogue", "board", "board"))
+        backend.capture_frame = lambda: next(frames)
+
+        def recognize(node, frame, _override):
+            if node == PUZZLE_LIST and frame == "unknown":
+                return None
+            return SimpleNamespace(hit=node == TUTORIAL_ADVANCE or
+                                   (node == PUZZLE_OPENING and frame == "board") or
+                                   (node == PUZZLE_LIST and frame == "list"))
+
+        backend.context.run_recognition.side_effect = recognize
+        self.assertTrue(backend.skip_dialogue(PUZZLE_OPENING, 640, 635, 5, 350, 2))
+        controller.post_click.assert_called_once_with(640, 635)
 
     @patch("runtime.backend.time.sleep")
     def test_already_operable_does_not_click(self, _sleep: MagicMock) -> None:
@@ -662,7 +733,7 @@ class SolutionRuntimeTests(unittest.TestCase):
 
         self.assertTrue(result)
         self.assertEqual(result, "selected")
-        controller.post_swipe.assert_called_once_with(430, 570, 430, 260, 900)
+        controller.post_swipe.assert_called_once_with(430, 480, 430, 260, 900)
         self.assertEqual(
             controller.post_click.call_args_list,
             [
@@ -853,7 +924,7 @@ class SolutionRuntimeTests(unittest.TestCase):
             (430, 260), (430, 570), 2, ".*熟练运用.*协作.*",
         ))
         backend.category_expanded.assert_called_once_with(visible, frame=ANY)
-        controller.post_swipe.assert_called_once_with(430, 570, 430, 260, 900)
+        controller.post_swipe.assert_called_once_with(430, 570, 430, 350, 900)
         controller.post_click.assert_not_called()
 
     @patch("runtime.puzzle_navigator.time.sleep")
