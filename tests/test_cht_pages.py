@@ -223,6 +223,10 @@ class ChtPageTests(unittest.TestCase):
         for name in ("识别_基础战斗胜利结算", "识别_基础战斗失败结算", "识别_基础战斗异常提示"):
             self.assertFalse(hit(name, result), name)
         self.assertTrue(hit("识别_基础战斗胜利结算", [("獲得銀幣 +1000", 1078, 201)]))
+        # The round button wraps over two lines and must name exactly one side.
+        for label, side in (("敵方", "识别_基础战斗对方回合"), ("結束", "识别_基础战斗玩家回合")):
+            button = [(label, 1165, 305), ("回合", 1165, 339)]
+            self.assertEqual([name for name in ("识别_基础战斗玩家回合", "识别_基础战斗对方回合") if hit(name, button)], [side])
         for rows in (STAGE, DECK_CONFIRM, DECKS):
             self.assertFalse(hit("识别_地城冲突提示", rows))
 
