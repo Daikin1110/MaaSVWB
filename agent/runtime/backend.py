@@ -76,6 +76,7 @@ class MaaBackend:
         self.checkpoint = checkpoint
         self._before_first_input = before_first_input
         self._menu_reader: Reader | None = None
+        self._pp_label = False
 
     @property
     def menu_reader(self) -> Reader:
@@ -223,6 +224,23 @@ class MaaBackend:
 
     def read_energy_points(self, *, frame=_FRAME_UNSET) -> tuple[int, int] | None:
         """读取玩家侧能量点，返回（当前值，上限）。"""
+        if current_platform().international:
+            # The Traditional client's short PP label moves the digits left, across the edge of the usual
+            # crop: 10/10 could read as 0/10. Include the label, and once seen never use that crop again.
+            labelled = self.recognize(CURRENT_ENERGY, {
+                CURRENT_ENERGY: {"roi": [1100, 410, 155, 45], "only_rec": True, "expected": ["P"]}
+            }, frame=frame)
+            found = labelled.best_result if labelled and labelled.hit else None
+            text = getattr(found, "text", "")
+            match = re.match(r"\s*PP?\s*(.+)", text) if isinstance(text, str) else None
+            self._pp_label |= match is not None
+            if self._pp_label:
+                parsed = self._parse_energy_text(match[1]) if match else None
+                if parsed is None:
+                    LOGGER.warning("未能读取当前能量点: %r", text)
+                else:
+                    LOGGER.info("实时能量点: %d/%d（OCR=%r）", *parsed, text)
+                return parsed
         detail = self.recognize(CURRENT_ENERGY, frame=frame)
         result = detail.best_result if detail and detail.hit else None
         if result is None and detail:

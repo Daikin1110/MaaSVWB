@@ -13,6 +13,7 @@ from maa.define import OCRResult, Rect
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "agent"))
 
+from routine import Platform  # noqa: E402
 from runtime.backend import MaaBackend  # noqa: E402
 from pipeline_nodes import BATTLE_OPPONENT_TURN  # noqa: E402
 from solution_engine.layout import BoardLayout  # noqa: E402
@@ -166,6 +167,28 @@ class RuntimeBackendTests(unittest.TestCase):
         self.assertEqual(MaaBackend._parse_energy_text("2+1 /3"), (3, 3))
         self.assertIsNone(MaaBackend._parse_energy_text("+1 /6"))
         self.assertIsNone(MaaBackend._parse_energy_text("6+1/5"))
+
+    def test_traditional_pp_label_replaces_the_crop_that_cuts_digits(self) -> None:
+        backend = self.backend()
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        def read(*texts: str):
+            results = [SimpleNamespace(hit=bool(text), best_result=SimpleNamespace(text=text), all_results=[])
+                       for text in texts]
+            with patch.object(backend, "recognize", side_effect=results) as recognize:
+                value = backend.read_energy_points(frame=frame)
+            self.assertEqual(recognize.call_count, len(texts))
+            return value
+
+        with patch("runtime.backend.current_platform", return_value=Platform.STEAM):
+            self.assertEqual(read("", "2/2"), (2, 2))  # The Simplified label does not start with PP.
+            for text, expected in (("PP0/1", (0, 1)), ("PP 10/10", (10, 10)), ("PP212", (2, 2)), ("PP1+1/1", (2, 1))):
+                self.assertEqual(read(text), expected)
+            # Once the label is known, a missed read is retried instead of trusting the cut digits.
+            self.assertIsNone(read(""))
+            self.assertIsNone(read("PP/1"))
+        with patch("runtime.backend.current_platform", return_value=Platform.ANDROID):
+            self.assertEqual(read("2/3"), (2, 3))
 
     def test_health_requires_two_complete_matching_samples_and_uses_hand_geometry(self) -> None:
         backend = self.backend()
