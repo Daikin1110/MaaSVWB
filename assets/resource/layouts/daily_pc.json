@@ -4,6 +4,7 @@
     "fixed": {},
     "indexed": {},
     "regions": {
+        "dungeon_challenge": [820, 485, 260, 180],
         "account_badge": [1192, 0, 88, 10],
         "floor": [390, 165, 583, 98],
         "shifted_stage_1": [24, 414, 72, 41],

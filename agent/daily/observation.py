@@ -39,7 +39,7 @@ def read_mission(words: list[Word]) -> Mission:
         # Only discard known reward previews. A qualifier or cost on a separate
         # line must not turn a conditional goal into an unconditional one.
         words = [w for w in words if not (
-            (248 <= w.center[1] <= 290 and w.text in {"奖励", "奖励一"})
+            (248 <= w.center[1] <= 290 and re.fullmatch("[-－—一]?奖励[-－—一]?", w.text))
             or (335 <= w.center[1] <= 355 and coins is not None and w.text in {str(coins), f"×{coins}"})
             or w in amounts or (340 <= w.center[1] <= 425 and re.fullmatch(r"乙太\d{1,4}个", w.text))
         )]
@@ -98,7 +98,7 @@ def _regular_pack_shop(offers: list[Word], icon: list[Word]) -> bool:
             and min(limit[0], daily[0]) >= 1040 and abs(coupon[1] - purchase[1]) <= 12):
         return False
     for w in offers:
-        if re.fullmatch(r"用卡包券购买|购买|消费|1天1次|限购1包|\d{1,5}", w.text):
+        if re.fullmatch(r"用卡包券购买|购买|消费|1天1次|限购1包|特殊卡包券[!！]?|\d{1,5}", w.text):
             continue
         # The small coupon icon below its label can produce low-score OCR noise.
         if not (icon == [w] and w.score < 0.4 and not re.search("免|费|登|奖", w.text)):
@@ -167,7 +167,8 @@ class Reader:
             # Keep the platform-specific identity and stage checks in code. Never
             # fall back to an Android input region if a required PC crop is missing.
             pc = BoardLayout.load(layout.with_name("daily_pc.json"))
-            for key in ("account_badge", "floor", "shifted_stage_1", "shifted_stage_clear", "shifted_stage_3"):
+            for key in ("account_badge", "floor", "shifted_stage_1", "shifted_stage_clear", "shifted_stage_3",
+                        "dungeon_challenge"):
                 self.layout.regions[key] = pc.region(key)
         self.regions = self.layout.regions
         self.points = self.layout.fixed
@@ -381,7 +382,8 @@ class Reader:
             return screen("park", "menu", point)
         close = unique_button(actions, {"关闭", "返回主页"})
         if not nav_lit:
-            if has("deck_title", "选择牌组[·・]?地城试炼"):
+            if (has("deck_title", "选择牌组[·・]?地城试炼")
+                    or "".join(w.text for w in sorted(region("deck_title"), key=lambda w: w.center[0])) == "选择牌组地城试炼"):
                 if re.search("确认|取消|关闭|决定|充值|兑换", middle):
                     return screen("blocked")
                 current = active_format(region("deck_series", .90))
@@ -472,7 +474,7 @@ class Reader:
                     labels = ({"盘面解谜", "盘面解密", "盤面解謎", "盤面解密"} if solo_target == "puzzle"
                               else {"对战教程", "對戰教程"})
                     return screen("guide", solo_target, unique_button(region(solo_target + "_option"), labels))
-        if has("title", "任务") and has("regular", "常规") and has("refresh", "离下一个任务更新还有.*"):
+        if has("title", "任务") and has("regular", "常规|一般") and has("refresh", "离下一个任务更新还有.*"):
             missions = tuple(read_mission(region(f"mission_{i}", 0)) for i in range(1, 4))
             return screen("missions", missions=missions)
         if has("title", "单人模式") and not danger:

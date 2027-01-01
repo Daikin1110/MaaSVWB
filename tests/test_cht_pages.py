@@ -1,0 +1,182 @@
+"""Page reading on the Traditional Chinese Steam client.
+
+Words and positions were transcribed from live 1280x720 frames on 2027-01-01. Scores are synthetic,
+so these tests cover wording and layout, not OCR quality. Player names and IDs are left out.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from daily.cht_text import simplify  # noqa: E402
+from daily.observation import Reader  # noqa: E402
+from daily.planner import candidates, forced_random  # noqa: E402
+from daily.screen import Word  # noqa: E402
+from routine import Platform  # noqa: E402
+
+NAV = [("單人遊戲", 270, 684), ("對戰", 394, 684), ("競技場", 516, 684), ("主頁面", 640, 684),
+       ("卡片", 763, 684), ("商店", 886, 684), ("樂園", 1009, 684)]
+STAGE = [("征戰迷城", 156, 53), ("第2層", 86, 213), ("STAGE 4", 179, 437), ("皮雅希", 206, 490),
+         ("眼前也有美景", 933, 75), ("進行4次以上進化或超進化並獲勝", 868, 332), ("已領取", 1181, 328),
+         ("首次完成獎勵", 736, 551), ("完成獎勵", 1037, 551), ("挑戰", 933, 638), *NAV]
+DECK_CONFIRM = [("確認牌組", 640, 70), ("使用以下牌組進行遊玩。", 642, 167), ("電車", 532, 341), ("確認牌組", 828, 299),
+                ("主戰者造型", 421, 396), ("變更", 578, 396), ("卡背", 684, 396), ("變更", 872, 396),
+                ("使用簡易場景（減輕耗電量）", 484, 505), ("取消", 511, 632), ("決定", 768, 632)]
+DECKS = [("選擇牌組　征戰迷城", 640, 75), ("我的牌組", 369, 138), ("主題牌組", 912, 138), ("指定系列", 296, 189),
+         ("無限制", 659, 189), ("起始系列", 1020, 190), ("指定系列1", 640, 231), ("哈", 274, 359),
+         ("雪球兄弟", 640, 359), ("電車", 1006, 359), ("AI大人", 274, 495), ("創建新牌組", 640, 459)]
+
+
+def words(rows):
+    return [Word.from_ocr((x - 20, y - 8, 40, 16), .99, text) for text, x, y in rows]
+
+
+class ChtPageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.reader = Reader(ROOT / "assets" / "resource" / "layouts" / "daily.json", platform=Platform.STEAM)
+
+    def read(self, rows, *, lit=True, cues=frozenset(), **options):
+        return self.reader.read(words(rows), 1, 0.0, lit, cues=frozenset(cues), **options)
+
+    def test_home_offers_solo_and_the_pass(self) -> None:
+        rows = [("收藏等級", 148, 77), ("59", 277, 76), ("活動一覽", 214, 160), ("對戰通行證 Season 19", 190, 218),
+                ("廣場", 999, 538), *NAV]
+        home = self.read(rows, cues={"gift_icon"})
+        self.assertEqual((home.page, [key for key, _ in home.options]), ("home", ["gift_box", "free_pass"]))
+        self.assertEqual(self.read(rows, solo_target="dungeon").button, (270, 684))
+
+    def test_missions_reach_the_planner(self) -> None:
+        rows = [("任務", 126, 52), ("一般", 550, 102), ("對戰通行證", 1012, 102), ("離下次任務更新還有", 698, 584),
+                ("16小時15分鐘", 896, 584), *NAV]
+        goals = ("在隨機對戰中獲得1勝", "使用15次法術卡", "進行6次進化或超進化")
+        for x, goal, total, coins, ether in zip((472, 780, 1088), goals, (1, 15, 6), (100, 100, 70), (70, 70, 50)):
+            rows += [(f"進度 0/{total}", x - 84, 162), (goal, x, 218), ("－獎勵－", x, 262), (f"{coins}金幣", x, 382),
+                     (f"紅色乙太 {ether}個", x, 407), ("挑戰", x, 466), ("變更", x, 534)]
+        page = self.read(rows)
+        self.assertEqual([m.label for m in page.missions],
+                         ["在随机对战中获得1次胜利", "使用15次法术", "进化或超进化6次"])
+        self.assertEqual([m.mode for m in page.missions], ["pvp", "battle", "battle"])
+        self.assertEqual([m.coins for m in page.missions], [100, 100, 70])
+        self.assertTrue(forced_random(page.missions[0]))
+        self.assertEqual([candidates(m) for m in page.missions], [(), ("dungeon",), ("dungeon",)])
+
+    def test_empty_gift_box_and_pass(self) -> None:
+        gift = self.read([("禮物", 126, 52), ("禮物", 174, 102), ("領取紀錄", 440, 102),
+                          ("超過領取期限的禮物將自動刪除。", 200, 154), ("一次可領取的禮物上限為100件。", 196, 176),
+                          ("全部領取", 1155, 165), ("已領取所有禮物。", 640, 411), *NAV])
+        self.assertEqual((gift.page, gift.button), ("gift_box", None))
+        reward_pass = self.read([("對戰通行證", 171, 52), ("Season 19", 447, 134), ("購買等級", 1135, 139),
+                                 ("一般", 425, 321), ("通行證", 425, 338), ("高級", 425, 490), ("通行證", 425, 507),
+                                 ("高級通行證獎勵", 175, 524), ("購買高級通行證", 193, 585), ("對戰通行證任務", 882, 585),
+                                 ("全部領取", 1135, 585), *NAV], cues={"pass_disabled"})
+        self.assertEqual((reward_pass.page, reward_pass.status, reward_pass.button), ("free_pass", "empty", None))
+
+    def test_shop_never_offers_a_purchase(self) -> None:
+        self.assertEqual(self.read([("商店", 93, 57), ("購買卡包", 445, 498), ("附加內容商店", 834, 498), *NAV]).page, "shop")
+        packs = self.read([("購買卡包", 155, 52), ("詳細", 1208, 116), ("兌換券", 1208, 213), ("交換", 1208, 232),
+                           ("特殊兌換券！", 722, 521), ("特殊兌換券！", 939, 521), ("特殊兌換券！", 1156, 521),
+                           ("以兌換券購買", 722, 550), ("購買", 939, 550), ("每日限定1次", 1155, 549),
+                           ("消費", 658, 579), ("1", 802, 579), ("消費", 876, 579), ("500", 1006, 579),
+                           ("限定1包", 1104, 579), ("50", 1232, 579), *NAV])
+        self.assertEqual((packs.page, packs.status, packs.button), ("packs", "regular_purchase", None))
+
+    def test_park_lobby_and_weekly_board(self) -> None:
+        lobby = self.read([("闇影詩章樂園", 136, 57), ("廣場一覽", 751, 93), ("傳送代碼", 860, 93), ("課題", 969, 93),
+                           ("好友", 1078, 93), ("訊息", 1187, 93), ("公會交誼區", 250, 507), ("廣場", 640, 510),
+                           ("私人", 1029, 510), *NAV])
+        self.assertEqual((lobby.page, lobby.status, lobby.button), ("park_lobby", "ready", (969, 93)))
+
+        rows = [("課題", 126, 34), ("樂園課題", 103, 139), ("每週課題", 128, 203), ("每日課題", 1008, 203),
+                ("本週獲得點數", 152, 616), ("80/100", 177, 654), ("剩餘時間2天", 842, 570),
+                ("剩餘時間16小時14分鐘", 1114, 570), ("移動至樂園寶箱前", 1085, 621), ("持有", 1040, 663), ("328", 1134, 663)]
+        cards = [
+            (65, 227, "3/3", ("進入樂園3天",), "20pt", "CLEAR"),
+            (348, 227, "5/5", ("在樂園以隨機對戰或對戰桌進行", "5次對戰（不可過早放棄對戰）"), "40pt", "CLEAR"),
+            (631, 227, "0/1", ("與好友或公會成員在對戰桌進行", "對戰（不可過早放棄對戰）"), "30pt", ""),
+            (65, 395, "1/1", ("傳送訊息給好友或公會成員",), "10pt", "CLEAR"),
+            (348, 395, "1/1", ("在樂園中觀看對戰",), "10pt", "CLEAR"),
+            (631, 395, "0/1", ("在廣場中與歐絲進行對戰（不可", "放棄對戰）"), "20pt", ""),
+            (945, 227, "0/1", ("進入樂園",), "寶箱鑰匙1把", ""),
+            (945, 395, "0/1", ("在對戰桌進行對戰（不可過早放", "棄對戰）"), "寶箱鑰匙1把", ""),
+        ]
+        for x, y, progress, title, reward, control in cards:
+            rows.append((f"進度 {progress}", x + 60, y + 19))
+            rows += [(line, x + 120, y + 43 + 21 * i) for i, line in enumerate(title)]
+            rows.append((reward, x + 220, y + 108))
+            if control:
+                rows.append((control, x + 70, y + 144))
+        page = self.read(rows, lit=False)
+        self.assertEqual((page.page, page.status), ("park_tasks", "visit"))
+        assert page.park is not None
+        self.assertEqual([(c.key, c.state) for c in page.park.cards], [
+            ("visits", "complete"), ("matches", "complete"), ("friends", "incomplete"),
+            ("park_guild_emote", "complete"), ("park_spectate", "complete"), ("park_oz", "incomplete"),
+            ("entry", "incomplete"), ("table", "incomplete")])
+        self.assertEqual((page.park.points, page.park.keys, page.park.weekly_days_left), ((80, 100), 328, 2))
+
+    def test_route_to_the_dungeon(self) -> None:
+        solo = self.read([("單人遊戲", 126, 57), ("實戰演練", 251, 497), ("劇情", 639, 497), ("對戰指南", 1029, 495), *NAV])
+        self.assertEqual((solo.page, solo.status, solo.button), ("solo", "computer", (251, 497)))
+        computer = self.read([("實戰演練", 156, 52), ("練習模式", 694, 472), ("征戰迷城", 971, 472), *NAV])
+        self.assertEqual((computer.page, computer.button), ("computer", (971, 472)))
+        floor = [("征戰迷城", 156, 53), ("舉辦期間至 第12彈卡包登場為止", 222, 108), ("規則", 970, 153), ("確認", 1088, 153),
+                 ("任務", 1088, 171), ("商店", 1205, 162), *NAV]
+        first = self.read([*floor, ("第1層", 660, 213), ("STAGE 1", 512, 437), ("STAGE 2", 980, 437)])
+        self.assertEqual((first.page, first.status), ("dungeon", "ready"))
+        # The list opens on the next stage. A daily run must not take stage 4 for stage 1.
+        self.assertEqual(self.read([*floor, ("第2層", 418, 213), ("STAGE 3", 71, 437), ("STAGE 4", 512, 437),
+                                    ("STAGE 5", 979, 437)]).page, "unknown")
+
+    def test_stage_panel_and_deck_dialogs(self) -> None:
+        stage = [(t.replace("2", "1") if t == "第2層" else t.replace("4", "1") if t == "STAGE 4" else t, x, y)
+                 for t, x, y in STAGE]
+        stage[1] = ("第1層", 420, 213)
+        ready = self.read(stage, lit=False)
+        self.assertEqual((ready.page, ready.button), ("stage", (933, 638)))
+        confirm = self.read(DECK_CONFIRM, lit=False)
+        self.assertEqual((confirm.page, confirm.status, confirm.deck_name, confirm.button),
+                         ("deck_confirm", "ready", "電車", (768, 632)))
+        for title in (DECKS[:1], [("選擇牌組", 566, 75), ("征戰迷城", 714, 75)]):
+            grid = self.read([*title, *DECKS[1:]], lit=False)
+            self.assertEqual((grid.page, grid.status), ("deck_choice", "ranked"))
+            self.assertEqual([name for name, _ in grid.options], ["哈", "雪球兄弟", "電車", "AI大人"])
+            self.assertEqual([key for key, _ in grid.deck_tabs], ["unlimited", "ranked"])
+
+    def test_standalone_dungeon_nodes_accept_both_clients(self) -> None:
+        nodes = json.loads((ROOT / "assets/resource/pipeline/dungeon.json").read_text(encoding="utf-8"))
+
+        def hit(name, rows):
+            x, y, w, h = nodes[name]["roi"]
+            expected = nodes[name]["expected"]
+            patterns = [expected] if isinstance(expected, str) else expected
+            return any(re.search(p, text) for text, tx, ty in rows for p in patterns
+                       if x <= tx < x + w and y <= ty < y + h)
+
+        for name in ("识别_地城标题", "识别_地城单人模式", "识别_地城挑战文字", "识别_地城已选关卡", "识别_地城通关奖励"):
+            self.assertTrue(hit(name, STAGE), name)
+        for name in ("识别_地城牌组决定", "识别_地城确认牌组标题"):
+            self.assertTrue(hit(name, DECK_CONFIRM), name)
+        for rows in (STAGE, DECK_CONFIRM, DECKS):
+            self.assertFalse(hit("识别_地城冲突提示", rows))
+
+    def test_simplified_text_is_unchanged(self) -> None:
+        for path in ("agent/daily/observation.py", "agent/daily/reward_pages.py", "agent/daily/menu.py"):
+            source = (ROOT / path).read_text(encoding="utf-8")
+            for text in re.findall(r'"([\u4e00-\u9fff]+)"', source):
+                if not set(text) & set("對戰經練試煉盤謎獎勵麗開幣"):
+                    with self.subTest(text=text):
+                        self.assertIn(simplify(text), {text, simplify(simplify(text))})
+
+    def test_purchase_words_stay_dangerous(self) -> None:
+        for text in ("確認購買", "消費", "支付", "鑽石", "兌換券", "階級對戰", "隨機對戰"):
+            self.assertRegex(simplify(text), "购买|消费|支付|钻石|卡包券|阶位|随机")
+
+
+if __name__ == "__main__":
+    unittest.main()

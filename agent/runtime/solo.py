@@ -8,6 +8,7 @@ import re
 
 from battle_engine.objectives import BattleGoals
 from battle_engine.repository import BattleProfileRepository, CardCatalogRepository
+from card_data import with_cht_titles
 from daily.screen import Point, Screen, Word
 from pipeline_nodes import DUNGEON_RETURN
 from routine.config import DungeonDeck
@@ -98,7 +99,7 @@ def play_one(nav: Navigator, mode: str, before_start: Callable[[], str], *,
     if isinstance(nav.io, LiveScreen):
         layout = load_layout(root)
         backend = MaaBackend(nav.io.backend.context, layout, checkpoint=nav.check)
-        cards = CardCatalogRepository.for_project(root).load()
+        cards = with_cht_titles(CardCatalogRepository.for_project(root).load())
         policy = matched_policy(BattleProfileRepository.for_project(root, cards), deck, deck_format)
         battle = BattleRunner(backend, layout, cards, policy, goals=goals)
         outcome = DungeonRunner(backend, layout, battle, DungeonSession(1)).play_one(enter=enter)

@@ -12,15 +12,17 @@ from daily.screen import Point, Word
 _TITLES = {
     "daily": (
         ("entry", r"进入乐园"),
-        ("table", r"通过对战台进行对战\(不可初期弃权\)"),
+        ("table", r"通过对战台进行对战\(不可初期弃权\)|在对战桌进行对战\(不可过早放弃对战\)"),
     ),
     "weekly": (
         ("visits", r"进入乐园\d+天"),
-        ("matches", r"在乐园的随机对战或对战台进行\d+次对战\(不可初期弃权\)"),
-        ("friends", r"与好友或公会成员在对战台对战\(不可初期弃权\)"),
-        ("park_guild_emote", r"向好友或公会成员发送消息"),
+        ("matches", r"在乐园的随机对战或对战台进行\d+次对战\(不可初期弃权\)|"
+                    r"在乐园以随机对战或对战桌进行\d+次对战\(不可过早放弃对战\)"),
+        ("friends", r"与好友或公会成员在对战台对战\(不可初期弃权\)|"
+                    r"与好友或公会成员在对战桌进行对战\(不可过早放弃对战\)"),
+        ("park_guild_emote", r"向好友或公会成员发送消息|传送消息给好友或公会成员"),
         ("park_spectate", r"在乐园中观看对战"),
-        ("park_oz", r"在广场中与欧丝对战\(不可弃权\)"),
+        ("park_oz", r"在广场中与欧丝对战\(不可弃权\)|在广场中与欧丝进行对战\(不可放弃对战\)"),
     ),
 }
 _SHORTCUTS = {"park_guild_emote": "消息", "park_spectate": "对战入口"}
@@ -104,7 +106,7 @@ def _card(period: str, words: list[Word], top: int, *, dimmed: bool = False) -> 
     key = next((name for name, pattern in _TITLES[period] if re.fullmatch(pattern, text)), "")
     unknown = ParkCard(period, key, text[:64])
     progress = _progress(counter)
-    reward_pattern = r"\d{1,3}点" if period == "weekly" else r"宝箱钥匙\d{1,2}把"
+    reward_pattern = r"\d{1,3}(?:点|pt)" if period == "weekly" else r"宝箱钥匙\d{1,2}把"
     if (not key or not progress or len(counter) != 1 or len(reward) != 1
             or not re.fullmatch(reward_pattern, reward[0].text)
             or any(w.score < 0.90 for w in title) or len(controls) > 1):

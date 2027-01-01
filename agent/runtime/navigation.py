@@ -211,8 +211,9 @@ class LiveScreen(_DailyActions):
         if not detail or not detail.hit or len(detail.all_results) != 1:
             return None
         hit = detail.all_results[0]
-        if isinstance(hit, OCRResult) and hit.text in COMPUTER_LABELS and hit.score >= 0.95:
-            return Word(hit.text, hit.score, (cx, cy))
+        if isinstance(hit, OCRResult) and hit.score >= 0.95:
+            word = Word.from_ocr((cx, cy, 0, 0), hit.score, hit.text)
+            return word if word.text in COMPUTER_LABELS else None
         return None
 
     def tap(self, action: str, point: Point) -> bool:

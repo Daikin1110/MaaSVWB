@@ -199,7 +199,7 @@
               </Grid>
               <TextBlock Classes="hint" TextWrapping="Wrap" Text="选择后立即生效，点「保存设置」后下次启动仍会保留。" />
               <TextBlock Classes="hint" TextWrapping="Wrap"
-                         Text="记牌器可识别简体和繁体中文版游戏，无需切换。日常、地城、解密和教程目前仅支持简体中文版游戏。" />
+                         Text="游戏语言会自动识别，无需在这里切换。繁体中文版游戏可用记牌器，地城和日常为测试阶段，解密和教程仍需简体中文版游戏。" />
             </StackPanel>
           </Border>
         </StackPanel>

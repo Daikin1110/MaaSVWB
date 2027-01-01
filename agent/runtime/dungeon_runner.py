@@ -9,6 +9,7 @@ from maa.context import Context
 
 from battle_engine.policy import BattlePolicy
 from battle_engine.repository import BattleProfileRepository, CardCatalogRepository
+from card_data import with_cht_titles
 from daily.screen import Point, Screen
 from pipeline_nodes import (
     BATTLE_INTERRUPTION,
@@ -277,7 +278,7 @@ def run_dungeon(
     before_first_input: Callable[[], None] | None = None,
 ) -> None:
     project_root = resolve_project_root()
-    catalog = CardCatalogRepository.for_project(project_root).load()
+    catalog = with_cht_titles(CardCatalogRepository.for_project(project_root).load())
     profiles = BattleProfileRepository.for_project(project_root, catalog)
     layout = load_layout(project_root)
     backend = MaaBackend(context, layout, checkpoint=checkpoint, before_first_input=before_first_input)

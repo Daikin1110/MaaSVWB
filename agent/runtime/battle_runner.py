@@ -221,9 +221,9 @@ class BattleRunner:
                     order = self.backend.recognize(BATTLE_TURN_ORDER, frame=frame)
                     # The unfiltered OCR also includes the heading above the label.
                     labels = {getattr(r, "text", "").strip() for r in order.filtered_results} if order and order.hit else set()
-                    if labels == {"先手"}:
+                    if labels in ({"先手"}, {"先攻"}):
                         self._going_second = False
-                    elif labels in ({"后手"}, {"後手"}):
+                    elif labels in ({"后手"}, {"後手"}, {"後攻"}, {"后攻"}):
                         self._going_second = True
                 self._apply_mulligan(frame)
                 if not self.backend.tap(*self.layout.fixed_point("mulligan_confirm")):

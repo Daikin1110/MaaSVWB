@@ -49,7 +49,7 @@ from runtime.navigation import Navigator, Replay  # noqa: E402
 from runtime.paths import find_resource_root  # noqa: E402
 from runtime.stop import stop_requested  # noqa: E402
 from battle_engine.deck_tracker import DeckTracker  # noqa: E402
-from card_data import load_tracker_catalog  # noqa: E402
+from card_data import load_tracker_catalog, with_cht_titles  # noqa: E402
 from battle_engine.models import DEFAULT_DUNGEON_PROFILE, NIGHTMARE_PROFILE  # noqa: E402
 from battle_engine.repository import BattleProfileRepository, CardCatalogRepository  # noqa: E402
 from runtime.events import JsonContextEventSink, JsonTaskEventSink, emit_event  # noqa: E402
@@ -316,7 +316,7 @@ def _run(args: argparse.Namespace) -> int:
                           skip_completed=args.skip_completed, reset_before_execute=args.reset_before_execute)
     if args.execute and args.task in ("dungeon", "tracker"):
         cards = (load_tracker_catalog(PROJECT_ROOT) if args.task == "tracker"
-                 else CardCatalogRepository.for_project(PROJECT_ROOT).load())
+                 else with_cht_titles(CardCatalogRepository.for_project(PROJECT_ROOT).load()))
         if args.task == "dungeon":
             profiles = BattleProfileRepository.for_project(PROJECT_ROOT, cards)
             if args.deck_format is not None:

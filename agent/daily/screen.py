@@ -7,6 +7,7 @@ from math import dist
 import re
 from typing import TYPE_CHECKING
 
+from daily.cht_text import simplify
 from solution_engine.layout import Rect
 
 if TYPE_CHECKING:
@@ -28,7 +29,8 @@ class Word:
     @classmethod
     def from_ocr(cls, box, score, text) -> Word:
         x, y, w, h = box
-        return cls(re.sub(r"\s+", "", text), float(score), (int(x + w // 2), int(y + h // 2)), text)
+        center = (int(x + w // 2), int(y + h // 2))
+        return cls(simplify(re.sub(r"\s+", "", text), center[0]), float(score), center, text)
 
 
 LineReader = Callable[[Rect], list[Word]]

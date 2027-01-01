@@ -11,6 +11,7 @@ from actions.device_action import DeviceAction
 from battle_engine.deck_tracker import DeckTracker
 from battle_engine.models import DEFAULT_DUNGEON_PROFILE
 from battle_engine.repository import CardCatalogRepository
+from card_data import with_cht_titles
 from routine.config import DungeonDeck
 from routine.journal import interrupt_scheduled_retry
 from runtime.dungeon_runner import run_dungeon
@@ -39,7 +40,7 @@ class ExecuteDungeon(DeviceAction):
                 raise ValueError("战斗次数必须在 1 到 99 之间")
             deck_code = params.get("deck_code")
             if deck_code is not None:
-                catalog = CardCatalogRepository.for_project(resolve_project_root()).load()
+                catalog = with_cht_titles(CardCatalogRepository.for_project(resolve_project_root()).load())
                 DeckTracker.from_validated_code(deck_code, catalog)
             print(
                 f"自定义动作开始: dungeon / {profile_id or '自动选牌'} / {battle_count}",

@@ -84,7 +84,7 @@ $snap = '..\SVWBData-dev\snapshots\2026-12-27_11.11.0'
 .\.venv\Scripts\python.exe tools\build_cht_pack.py --source cards.zip --version <高于原包的版本号> --output cards-cht.zip
 ```
 
-第二条命令生成显示繁中卡名的资源包，供没有语言设置的旧桌面版导入。日常、地城、解谜和教程仍只支持简中界面。
+第二条命令生成显示繁中卡名的资源包，供没有语言设置的旧桌面版导入。解谜和教程仍只支持简中界面。
 
 桌面端在「设置 → 语言」切换。`Services/ChtText.cs` 只在控件显示文字时转换，配置、日志文件和识别仍用原文。
 改动 `tools/cht_glossary.tsv` 或更新卡名后，用 OpenCC 源码重新生成词表：
@@ -92,3 +92,7 @@ $snap = '..\SVWBData-dev\snapshots\2026-12-27_11.11.0'
 ```powershell
 .\.venv\Scripts\python.exe tools\build_cht_ui.py --opencc <OpenCC 目录>
 ```
+
+日常和地城页面由 `agent/daily/cht_text.py` 把繁中文字换成简中写法，页面规则和安全检查仍只有一份。
+已按 Steam 繁中版实际画面核对主页、任务、礼物、通行证、商店、乐园大厅、乐园课题，以及地城列表、关卡和选牌组页，
+见 `tests/test_cht_pages.py`。登录奖励、免费开包、广场内菜单、公会消息、观战和地城结算尚未核对。
