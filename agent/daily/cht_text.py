@@ -57,6 +57,14 @@ def _mission(text: str) -> str:
     return re.sub(r"(^|中)获得(\d+)胜$", r"\1获得\2次胜利", text)
 
 
+def label_score(text: str, score: float) -> float:
+    """Steam logs put the unobstructed bottom tab 主頁面 at 0.81 to 0.93, while every other tab exceeds 0.98.
+
+    An exact read of all three glyphs is accepted as a button label. Its position is still checked by each page.
+    """
+    return max(score, .95) if text == "主頁面" and score >= .75 else score
+
+
 def simplify(text: str, x: int = 0) -> str:
     """Convert one whitespace-free OCR line. `x` is its centre on the 1280-pixel frame."""
     if match := _STAGE.fullmatch(text):

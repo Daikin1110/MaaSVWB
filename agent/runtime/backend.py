@@ -824,7 +824,7 @@ class MaaBackend:
             return None
         if pipeline_node == DUNGEON_LIST and current_platform().pc:
             # Apply to the floor subnode on every list probe, including wait_recognition.
-            override = {DUNGEON_FLOOR: {"roi": list(self.menu_reader.regions["floor"])}, **(override or {})}
+            override = {DUNGEON_FLOOR: {"roi": list(self.menu_reader.regions["floor_row"])}, **(override or {})}
         detail = self.context.run_recognition(
             pipeline_node,
             cast(np.ndarray, image),

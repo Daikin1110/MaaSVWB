@@ -159,6 +159,20 @@ def _calendar_stamps(words: list[Word], days: list[Word], read_line: LineReader)
     return stamps
 
 
+def _current_stage(words: list[Word]) -> Point | None:
+    """The PC list opens at the player's progress. Offer the highest unlocked stage when stage 1 is off screen."""
+    stages = [(int(m[1]), w.center) for w in words if w.score >= .84 and 414 <= w.center[1] < 455
+              and 100 <= w.center[0] < 1180 and (m := re.fullmatch(r"关卡(\d+)", w.text))]
+    locks = [w.center[0] for w in words if re.search("解锁", w.text) and 364 <= w.center[1] < 414]
+    numbers = [number for number, _ in stages]
+    if not stages or 1 in numbers or len(set(numbers)) != len(numbers) or not locks:
+        return None
+    # The lock line sits about 160 pixels right of its stage number. Without one on screen, the end of
+    # the player's progress is unproven.
+    unlocked = [stage for stage in stages if not any(40 <= x - stage[1][0] <= 280 for x in locks)]
+    return max(unlocked)[1] if unlocked else None
+
+
 class Reader:
     def __init__(self, layout: Path, *, platform: Platform = Platform.ANDROID) -> None:
         self.platform = Platform(platform)
@@ -168,7 +182,7 @@ class Reader:
             # fall back to an Android input region if a required PC crop is missing.
             pc = BoardLayout.load(layout.with_name("daily_pc.json"))
             for key in ("account_badge", "floor", "shifted_stage_1", "shifted_stage_clear", "shifted_stage_3",
-                        "dungeon_challenge"):
+                        "dungeon_challenge", "floor_row"):
                 self.layout.regions[key] = pc.region(key)
         self.regions = self.layout.regions
         self.points = self.layout.fixed
@@ -419,7 +433,10 @@ class Reader:
             if danger or re.search("确认|取消|关闭|注意事项|公告|维护中|重新连接", middle):
                 return screen("blocked")
             # Standalone trials use the current floor. Daily missions require floor one.
-            if not has("floor", r"第\d+[层層]" if solo_target == "dungeon" else "第1层"):
+            if solo_target == "dungeon":
+                if not has("floor_row" if self.windows_hd else "floor", r"第\d+[层層]"):
+                    return screen("unknown")
+            elif not has("floor", "第1层"):
                 return screen("unknown")
             if has("selected_stage", "关卡1") and has("solo_options", "通关奖励"):
                 return screen("stage", "ready", unique_button(region("dungeon_challenge"), {"挑战"}))
@@ -443,6 +460,9 @@ class Reader:
                         and unique_button(region("shifted_stage_3"), {"关卡3"})
                         and (left := unique_button(region("shifted_stage_1"), {"关卡1"}))):
                     return screen("dungeon", "ready", left)
+            if self.windows_hd and nav_lit and solo_target == "dungeon" and not re.search("通关奖励|挑战", middle):
+                if current := _current_stage(all_words):
+                    return screen("dungeon", "ready", current)
             return screen("unknown")
         for mode, names in (("practice", {"练习", "练习对战"}), ("quest", {"单人任务", "Quest"}),
                             ("dungeon", {"地城试炼"})):

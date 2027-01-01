@@ -162,7 +162,7 @@ class SoloMenuTests(unittest.TestCase):
                 self.assertTrue(self.backend.verify(DUNGEON_LIST, frame))
                 override = self.context.run_recognition.call_args.args[2]
                 expected = Reader(ROOT / "assets/resource/layouts/daily.json", platform=platform)
-                self.assertEqual(override["识别_地城楼层"]["roi"], list(expected.regions["floor"]))
+                self.assertEqual(override["识别_地城楼层"]["roi"], list(expected.regions["floor_row"]))
                 for words, button in ((row, (45, 435)), ([label(480, 434, "关卡1")], (640, 400)),
                                       (row[1:], None), (row[:-1], None), (row + [row[1]], None),
                                       (row + [label(640, 288, "消耗钥匙")], None)):

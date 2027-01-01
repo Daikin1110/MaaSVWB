@@ -183,6 +183,32 @@ class ChtPageTests(unittest.TestCase):
         self.assertEqual(self.read([*floor, ("第2層", 418, 213), ("STAGE 3", 71, 437), ("STAGE 4", 512, 437),
                                     ("STAGE 5", 979, 437)]).page, "unknown")
 
+    def test_dim_home_label_and_current_stage_from_a_live_log(self) -> None:
+        # Scores and boxes from the Steam log of 2027-01-01. 主頁面 is the only tab read below 0.84.
+        def scored(rows):
+            return [Word.from_ocr(box, score, text) for text, score, box in rows]
+
+        tabs = [("單人遊戲", .9996, (212, 665, 117, 33)), ("競技場", .998, (480, 668, 70, 28)), ("對戰", .9905, (366, 668, 54, 29)),
+                ("卡片", .999, (740, 669, 42, 25)), ("商店", .999, (864, 669, 44, 29)), ("樂園", .999, (985, 669, 48, 27))]
+        home = ("主頁面", .8307, (606, 671, 67, 23))
+        solo = [("單人遊戲", .9992, (13, 34, 175, 38)), ("實戰演練", .996, (200, 476, 101, 28)),
+                ("劇情", .9994, (612, 475, 53, 30)), ("對戰指南", .9999, (977, 479, 101, 27)), *tabs]
+        page = self.reader.read(scored([*solo, home]), 1, 0.0, True, solo_target="dungeon")
+        self.assertEqual((page.page, page.status, page.button), ("solo", "computer", (250, 490)))
+        for bad in (("主頁面", .6, home[2]), ("主真面", .8307, home[2]), ("主頁面", .8307, (606, 300, 67, 23))):
+            self.assertEqual(self.reader.read(scored([*solo, bad]), 1, 0.0, True, solo_target="dungeon").page, "unknown")
+
+        lock = ("完成前一關卡即開放", .9997, (680, 378, 240, 27))
+        stages = [("征戰迷城", .9986, (96, 35, 117, 28)), ("第3層", .9999, (49, 194, 71, 34)), ("第4層", .9996, (738, 194, 70, 34)),
+                  ("STAGE 7", .9487, (586, 422, 111, 24)), ("STAGE 6", .9597, (124, 424, 106, 23)), *tabs, home]
+        listed = self.reader.read(scored([*stages, lock]), 1, 0.0, True, solo_target="dungeon")
+        self.assertEqual((listed.page, listed.button), ("dungeon", (177, 435)))
+        # No lock on screen proves nothing. An open stage panel, or a daily run, must not pick another stage.
+        self.assertEqual(self.reader.read(scored(stages), 1, 0.0, True, solo_target="dungeon").page, "unknown")
+        panel = [*stages, lock, ("挑戰", .99, (900, 480, 66, 24))]
+        self.assertEqual(self.reader.read(scored(panel), 1, 0.0, True, solo_target="dungeon").page, "unknown")
+        self.assertEqual(self.reader.read(scored([*stages, lock]), 1, 0.0, True).page, "unknown")
+
     def test_stage_panel_and_deck_dialogs(self) -> None:
         stage = [(t.replace("2", "1") if t == "第2層" else t.replace("4", "1") if t == "STAGE 4" else t, x, y)
                  for t, x, y in STAGE]
