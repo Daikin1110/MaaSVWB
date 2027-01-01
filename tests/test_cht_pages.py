@@ -25,12 +25,12 @@ NAV = [("單人遊戲", 270, 684), ("對戰", 394, 684), ("競技場", 516, 684)
 STAGE = [("征戰迷城", 156, 53), ("第2層", 86, 213), ("STAGE 4", 179, 437), ("皮雅希", 206, 490),
          ("眼前也有美景", 933, 75), ("進行4次以上進化或超進化並獲勝", 868, 332), ("已領取", 1181, 328),
          ("首次完成獎勵", 736, 551), ("完成獎勵", 1037, 551), ("挑戰", 933, 638), *NAV]
-DECK_CONFIRM = [("確認牌組", 640, 70), ("使用以下牌組進行遊玩。", 642, 167), ("電車", 532, 341), ("確認牌組", 828, 299),
+DECK_CONFIRM = [("確認牌組", 640, 70), ("使用以下牌組進行遊玩。", 642, 167), ("範例三", 532, 341), ("確認牌組", 828, 299),
                 ("主戰者造型", 421, 396), ("變更", 578, 396), ("卡背", 684, 396), ("變更", 872, 396),
                 ("使用簡易場景（減輕耗電量）", 484, 505), ("取消", 511, 632), ("決定", 768, 632)]
 DECKS = [("選擇牌組　征戰迷城", 640, 75), ("我的牌組", 369, 138), ("主題牌組", 912, 138), ("指定系列", 296, 189),
-         ("無限制", 659, 189), ("起始系列", 1020, 190), ("指定系列1", 640, 231), ("哈", 274, 359),
-         ("雪球兄弟", 640, 359), ("電車", 1006, 359), ("AI大人", 274, 495), ("創建新牌組", 640, 459)]
+         ("無限制", 659, 189), ("起始系列", 1020, 190), ("指定系列1", 640, 231), ("範例一", 274, 359),
+         ("範例二", 640, 359), ("範例三", 1006, 359), ("範例四", 274, 495), ("創建新牌組", 640, 459)]
 
 
 def words(rows):
@@ -47,7 +47,7 @@ class ChtPageTests(unittest.TestCase):
     def test_home_offers_solo_and_the_pass(self) -> None:
         rows = [("收藏等級", 148, 77), ("59", 277, 76), ("活動一覽", 214, 160), ("對戰通行證 Season 19", 190, 218),
                 ("廣場", 999, 538), *NAV]
-        home = self.read(rows, cues={"gift_icon"})
+        home = self.read(rows, cues=frozenset({"gift_icon"}))
         self.assertEqual((home.page, [key for key, _ in home.options]), ("home", ["gift_box", "free_pass"]))
         self.assertEqual(self.read(rows, solo_target="dungeon").button, (270, 684))
 
@@ -74,7 +74,7 @@ class ChtPageTests(unittest.TestCase):
         reward_pass = self.read([("對戰通行證", 171, 52), ("Season 19", 447, 134), ("購買等級", 1135, 139),
                                  ("一般", 425, 321), ("通行證", 425, 338), ("高級", 425, 490), ("通行證", 425, 507),
                                  ("高級通行證獎勵", 175, 524), ("購買高級通行證", 193, 585), ("對戰通行證任務", 882, 585),
-                                 ("全部領取", 1135, 585), *NAV], cues={"pass_disabled"})
+                                 ("全部領取", 1135, 585), *NAV], cues=frozenset({"pass_disabled"}))
         self.assertEqual((reward_pass.page, reward_pass.status, reward_pass.button), ("free_pass", "empty", None))
 
     def test_shop_never_offers_a_purchase(self) -> None:
@@ -136,9 +136,9 @@ class ChtPageTests(unittest.TestCase):
         chat = [*channel, ("測試公會", 567, 105), ("請輸入訊息", 743, 654), ("送出", 1179, 654)]
         empty = self.read([*channel, ("尚未選擇訊息", 869, 411)], lit=False)
         self.assertEqual((empty.page, empty.status, empty.button), ("park_chat", "select", (152, 95)))
-        self.assertEqual(self.read(chat, lit=False, cues={"guild_selected", "picker_closed"}).status, "guild")
+        self.assertEqual(self.read(chat, lit=False, cues=frozenset({"guild_selected", "picker_closed"})).status, "guild")
         # Another sticker set is open. Without the greeting there is nothing to press.
-        picker = self.read(chat, lit=False, cues={"guild_selected", "picker_open"})
+        picker = self.read(chat, lit=False, cues=frozenset({"guild_selected", "picker_open"}))
         self.assertEqual((picker.status, picker.button), ("picker", None))
 
     def test_public_spectating(self) -> None:
@@ -191,11 +191,11 @@ class ChtPageTests(unittest.TestCase):
         self.assertEqual((ready.page, ready.button), ("stage", (933, 638)))
         confirm = self.read(DECK_CONFIRM, lit=False)
         self.assertEqual((confirm.page, confirm.status, confirm.deck_name, confirm.button),
-                         ("deck_confirm", "ready", "電車", (768, 632)))
+                         ("deck_confirm", "ready", "範例三", (768, 632)))
         for title in (DECKS[:1], [("選擇牌組", 566, 75), ("征戰迷城", 714, 75)]):
             grid = self.read([*title, *DECKS[1:]], lit=False)
             self.assertEqual((grid.page, grid.status), ("deck_choice", "ranked"))
-            self.assertEqual([name for name, _ in grid.options], ["哈", "雪球兄弟", "電車", "AI大人"])
+            self.assertEqual([name for name, _ in grid.options], ["範例一", "範例二", "範例三", "範例四"])
             self.assertEqual([key for key, _ in grid.deck_tabs], ["unlimited", "ranked"])
 
     def test_standalone_dungeon_nodes_accept_both_clients(self) -> None:

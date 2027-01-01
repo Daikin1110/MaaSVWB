@@ -11,6 +11,8 @@ on:
 
 jobs:
   meta:
+    # Forks publish their own packages. A tag there must not build the upstream release.
+    if: github.repository == 'allenx555/MaaSVWB'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +30,7 @@ jobs:
       is_prerelease: ${{ steps.set_tag.outputs.is_prerelease }}
 
   validation:
+    if: github.repository == 'allenx555/MaaSVWB'
     uses: ./.github/workflows/check.yml
     permissions:
       contents: read

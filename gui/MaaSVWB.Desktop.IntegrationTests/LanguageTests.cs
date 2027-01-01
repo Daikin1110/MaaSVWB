@@ -24,6 +24,9 @@ internal static partial class Program
         })
             Check(ChtText.Convert(source) == expected, $"{source} became {ChtText.Convert(source)}");
 
+        var changes = 0;
+        void Count() => changes++;
+        ChtText.Changed += Count;
         var before = new TextBlock { Text = "设置" };
         ChtText.Apply(2);
         try
@@ -36,9 +39,15 @@ internal static partial class Program
             ChtText.Apply(1);
             Check(label.Text == "日志" && before.Text == "设置", "Original text was not restored");
             ChtText.Apply(2);
-            Check(label.Text == "紀錄", "Live switch failed");
+            Check(label.Text == "紀錄" && changes == 3, "Live switch failed");
+            const string notice = "此功能需將遊戲切換至簡體中文才能正常運行";
+            Check(ChtText.Convert(notice) == notice, "The puzzle notice was reworded");
         }
-        finally { ChtText.Apply(1); }
+        finally
+        {
+            ChtText.Changed -= Count;
+            ChtText.Apply(1);
+        }
         return Task.CompletedTask;
     }
 }

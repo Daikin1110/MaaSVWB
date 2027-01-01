@@ -35,6 +35,9 @@
             </Border>
           </Grid>
           <TextBlock Classes="hint" Text="{Binding Description}" />
+          <!-- Puzzles and tutorials are still read from the Simplified client only. -->
+          <TextBlock x:Name="ChtNotice" IsVisible="False" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap"
+                     Foreground="{DynamicResource SvErrorBrush}" Text="此功能需將遊戲切換至簡體中文才能正常運行" />
         </StackPanel>
 
         <Border Grid.Row="1" Classes="taskRow" IsVisible="{Binding ShowRunModeSelector}">

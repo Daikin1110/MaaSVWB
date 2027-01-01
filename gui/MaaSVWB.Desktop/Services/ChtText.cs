@@ -25,6 +25,9 @@ public static class ChtText
 
     public static bool Enabled { get; private set; }
 
+    /// <summary>Raised on the UI thread after the displayed script changes.</summary>
+    public static event Action? Changed;
+
     /// <summary>0 follows Windows, 1 is Simplified and 2 is Traditional.</summary>
     public static bool IsTraditional(int language, CultureInfo culture) => language switch
     {
@@ -41,6 +44,7 @@ public static class ChtText
         if (enabled == Enabled) return;
         Enabled = enabled;
         foreach (var (target, source) in Sources.ToArray()) Write(target, source);
+        Changed?.Invoke();
     }
 
     public static string Display(string text) => Enabled ? Convert(text) : text;

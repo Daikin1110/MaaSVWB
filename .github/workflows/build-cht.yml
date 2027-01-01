@@ -12,8 +12,20 @@ permissions:
 env:
   PYTHONIOENCODING: utf-8
 
+concurrency:
+  group: build-cht
+  cancel-in-progress: true
+
 jobs:
+  # The same full checks that upstream requires before a release.
+  validation:
+    uses: ./.github/workflows/check.yml
+    permissions:
+      contents: read
+
   build:
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -30,21 +42,13 @@ jobs:
       - name: Install build dependencies
         run: python -m pip install -r requirements-build.txt -r requirements-dev.txt
 
-      - name: Test the desktop and its Python child
+      # The first line of the notes names the version, such as "# v0.25.2-beta.1 · title".
+      - id: version
         shell: pwsh
         run: |
-          python tools/setup_ocr.py
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:MAASVWB_REQUIRE_OCR = "1"
-          # Upstream 3ef3526 added attack_result to puzzle_001, which the MCP debug tool does not accept yet.
-          $modules = Get-ChildItem tests/test_*.py | Where-Object BaseName -ne test_maasvwb_mcp | ForEach-Object { "tests/$($_.Name)" }
-          $env:PYTHONPATH = "tests"
-          python -m unittest $modules
-          $failed = $LASTEXITCODE
-          $env:PYTHONPATH = $null
-          if ($failed -ne 0) { exit $failed }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./tools/test_gui.ps1
+          $first = Get-Content -LiteralPath docs/release/cht-release.md -Encoding utf8 -TotalCount 1
+          if ($first -notmatch '^# (v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?) · .+') { throw "Invalid release heading." }
+          "version=$($Matches[1])" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Fetch pinned tracker resources
         shell: pwsh
@@ -69,10 +73,12 @@ jobs:
       - name: Build, archive and smoke-test
         shell: pwsh
         run: |
-          $commit = (git rev-parse --short HEAD)
-          $version = "v0.25.2-dev.cht.$commit"
+          python tools/setup_ocr.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = "${{ steps.version.outputs.version }}"
           ./tools/package.ps1 -Version $version -RuntimeIdentifier win-x64
-          $zip = "build/release/MaaSVWB-cht-win-x86_64.zip"
+          # The in-app updater looks for exactly this name.
+          $zip = "build/release/MaaSVWB-win-x86_64-$version.zip"
           python tools/archive_release.py --source install --output $zip
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/smoke_release.py --archive $zip
@@ -81,6 +87,39 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MaaSVWB-cht-win-x86_64
-          path: install/
+          path: build/release/*.zip
           if-no-files-found: error
           retention-days: 30
+
+  # Only prepares a draft. The repository owner reviews and publishes it by hand.
+  draft:
+    needs: [validation, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: MaaSVWB-cht-win-x86_64
+          path: assets
+      - name: Create or refresh the draft release
+        run: |
+          state=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [[ "$state" == false ]]; then
+            echo "$VERSION is already published. Raise the version in docs/release/cht-release.md for a new one."
+            exit 0
+          fi
+          if [[ "$state" == true ]]; then gh release delete "$VERSION" --yes; fi
+          title=$(head -n 1 docs/release/cht-release.md)
+          tail -n +3 docs/release/cht-release.md > notes.md
+          options=(--draft --target "$GITHUB_SHA" --title "繁中版 ${title#\# }" --notes-file notes.md)
+          if [[ "$VERSION" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$VERSION" assets/*.zip "${options[@]}"
