@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using MaaSVWB.Desktop.ViewModels;
+using MaaSVWB.Desktop.Services;
 
 namespace MaaSVWB.Desktop.Views;
 
@@ -16,7 +17,7 @@ public partial class DiagnosticsView : UserControl
         {
             using var file = await window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                Title = "保存可分享诊断报告", SuggestedFileName = name,
+                Title = ChtText.Display("保存可分享诊断报告"), SuggestedFileName = name,
                 DefaultExtension = "txt", FileTypeChoices = [FilePickerFileTypes.TextPlain]
             });
             return file is null ? null : await file.OpenWriteAsync();

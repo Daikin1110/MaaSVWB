@@ -71,3 +71,4 @@ from the upstream links above.
 `agent/battle_engine/cht_chars.py` is derived from `TSCharacters.txt` in
 [OpenCC](https://github.com/BYVoid/OpenCC), licensed under the Apache License 2.0
 (https://www.apache.org/licenses/LICENSE-2.0). Only single-character entries are kept.
+The desktop display table `Cht/ui.tsv` also derives from its Simplified-to-Traditional and Taiwan dictionaries.

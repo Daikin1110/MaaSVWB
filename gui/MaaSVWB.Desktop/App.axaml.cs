@@ -23,6 +23,7 @@ public partial class App : Application
                 elevated: WindowsHdAdmin.IsElevated());
             var preferences = viewModel.Preferences;
             AppearanceService.Apply(preferences.ThemeName, preferences.AccentName);
+            ChtText.Apply(preferences.Language);
             var window = new MainWindow();
             // Finish loading the local runtime, catalogs and window before asking the old desktop
             // to exit. Device discovery and all interactive services still require the mutex.

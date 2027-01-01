@@ -3,6 +3,7 @@ using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
 using MaaSVWB.Desktop.ViewModels;
+using MaaSVWB.Desktop.Services;
 
 namespace MaaSVWB.Desktop.Views;
 
@@ -22,7 +23,7 @@ public partial class LogExportFlyout : Flyout
         {
             using var file = await window.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
             {
-                Title = zip ? "导出日志和调试截图" : "导出运行日志",
+                Title = ChtText.Display(zip ? "导出日志和调试截图" : "导出运行日志"),
                 SuggestedFileName = name,
                 DefaultExtension = zip ? "zip" : "txt",
                 FileTypeChoices = [zip

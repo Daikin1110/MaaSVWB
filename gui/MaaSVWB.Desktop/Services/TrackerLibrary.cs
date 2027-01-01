@@ -128,7 +128,7 @@ public sealed class TrackerLibrary
             return [new(hit.Id, $"{hit.BaseCost} · {hit.Title}")];
         var cards = q.Length == 0
             ? deck.Select(Find).OfType<CardInfo>()
-            : _byId.Values.Where(c => c.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+            : _byId.Values.Where(c => ChtText.Contains(c.Title, q)
                 || c.Aliases.Any(a => a.Contains(q, StringComparison.OrdinalIgnoreCase))
                 || c.Id == q || c.DeckCodeId == q);
         return cards.OrderByDescending(c => c.Title == q).ThenBy(c => c.BaseCost).ThenBy(c => c.Title)

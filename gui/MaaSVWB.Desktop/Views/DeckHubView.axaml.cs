@@ -42,7 +42,7 @@ public partial class DeckHubView : UserControl
         if (Hub is not { Updating: false } hub || TopLevel.GetTopLevel(this) is not { } owner) return;
         var files = await owner.StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "导入牌组库",
+            Title = ChtText.Display("导入牌组库"),
             FileTypeFilter = [new FilePickerFileType("牌组库 JSON") { Patterns = ["*.json"] }],
         });
         if (files.FirstOrDefault()?.TryGetLocalPath() is { } file) await hub.UpdateAsync(file);

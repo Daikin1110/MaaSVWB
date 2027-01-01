@@ -21,7 +21,7 @@ public sealed class DesktopPreferences : INotifyPropertyChanged
     public int ManualNotification { get; set; }
 
     private bool _showOptionPreview = true;
-    private int _theme, _accent;
+    private int _theme, _accent, _language;
     public bool ShowOptionPreview
     {
         get => _showOptionPreview;
@@ -37,6 +37,13 @@ public sealed class DesktopPreferences : INotifyPropertyChanged
     {
         get => _accent;
         set { if (value is >= 0 and <= 3) { _accent = value; Changed(nameof(Accent)); } }
+    }
+
+    // 0 follows Windows, 1 is Simplified Chinese, 2 is Traditional Chinese.
+    public int Language
+    {
+        get => _language;
+        set { if (value is >= 0 and <= 2) { _language = value; Changed(nameof(Language)); } }
     }
 
     [JsonIgnore] public string ThemeName => Theme switch { 1 => "light", 2 => "dark", _ => "system" };

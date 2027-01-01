@@ -1,0 +1,80 @@
+name: build-cht
+
+# Builds a Windows x64 package of the Traditional Chinese branch on a fork.
+on:
+  push:
+    branches: ["feat/cht-client"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Check the language tables
+        run: python -m unittest tests.test_cht_ui tests.test_cht_titles -v
+
+      - name: Test the desktop and its Python child
+        shell: pwsh
+        run: |
+          python tools/setup_ocr.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tools/test_gui.ps1
+
+      - name: Fetch pinned tracker resources
+        shell: pwsh
+        run: |
+          $pack = Get-Content -Raw -LiteralPath assets/cards/pack.json | ConvertFrom-Json
+          $url = "https://raw.githubusercontent.com/allenx555/MaaSVWB/refs/tags/cards-$($pack.version)/cards.zip"
+          if ($pack.url -cne $url) { throw "Invalid tracker pack pin." }
+          $file = Join-Path $env:RUNNER_TEMP "cards.zip"
+          Invoke-WebRequest -Uri $url -OutFile $file -TimeoutSec 120 -MaximumRetryCount 3 -MaximumRedirection 0
+          if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $pack.sha256) { throw "Card resource digest mismatch." }
+          "MAASVWB_CARD_PACK=$file" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # The in-app updater must not replace this build with the upstream release.
+      - name: Point the updater at this fork
+        shell: pwsh
+        run: |
+          $file = "gui/MaaSVWB.Desktop/Services/ReleaseCatalog.cs"
+          $text = [IO.File]::ReadAllText($file)
+          if (-not $text.Contains("allenx555/MaaSVWB")) { throw "Updater repository not found." }
+          [IO.File]::WriteAllText($file, $text.Replace("allenx555/MaaSVWB", $env:GITHUB_REPOSITORY))
+
+      - name: Build, archive and smoke-test
+        shell: pwsh
+        run: |
+          $commit = (git rev-parse --short HEAD)
+          $version = "v0.25.2-dev.cht.$commit"
+          ./tools/package.ps1 -Version $version -RuntimeIdentifier win-x64
+          $zip = "build/release/MaaSVWB-cht-win-x86_64.zip"
+          python tools/archive_release.py --source install --output $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/smoke_release.py --archive $zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MaaSVWB-cht-win-x86_64
+          path: install/
+          if-no-files-found: error
+          retention-days: 30

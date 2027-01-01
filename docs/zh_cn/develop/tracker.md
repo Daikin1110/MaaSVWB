@@ -84,4 +84,11 @@ $snap = '..\SVWBData-dev\snapshots\2026-12-27_11.11.0'
 .\.venv\Scripts\python.exe tools\build_cht_pack.py --source cards.zip --version <高于原包的版本号> --output cards-cht.zip
 ```
 
-第二条命令生成显示繁中卡名的资源包，可在已发布的桌面版中导入。日常、地城、解谜和教程仍只支持简中界面。
+第二条命令生成显示繁中卡名的资源包，供没有语言设置的旧桌面版导入。日常、地城、解谜和教程仍只支持简中界面。
+
+桌面端在「设置 → 语言」切换。`Services/ChtText.cs` 只在控件显示文字时转换，配置、日志文件和识别仍用原文。
+改动 `tools/cht_glossary.tsv` 或更新卡名后，用 OpenCC 源码重新生成词表：
+
+```powershell
+.\.venv\Scripts\python.exe tools\build_cht_ui.py --opencc <OpenCC 目录>
+```

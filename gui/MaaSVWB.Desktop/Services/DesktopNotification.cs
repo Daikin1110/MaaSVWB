@@ -24,7 +24,7 @@ public static class DesktopNotification
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             ArgumentList = { "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script }
         };
-        info.Environment["MAASVWB_NOTICE"] = summary;
+        info.Environment["MAASVWB_NOTICE"] = ChtText.Display(summary);
         using var process = Process.Start(info) ?? throw new InvalidOperationException("通知服务不可用");
     }
 }

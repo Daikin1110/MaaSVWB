@@ -53,6 +53,8 @@ public partial class MainWindow : Window
         {
             if (e.PropertyName is nameof(prefs.Theme) or nameof(prefs.Accent))
                 AppearanceService.Apply(prefs.ThemeName, prefs.AccentName);
+            else if (e.PropertyName is nameof(prefs.Language))
+                ChtText.Apply(prefs.Language);
         };
         Opened += (_, _) =>
         {
@@ -105,11 +107,11 @@ public partial class MainWindow : Window
         catch (FormatException e) { _model.ShortcutStatus = e.Message; }
         if (_model.Preferences.MinimizeToTray && _tray is null)
         {
-            var show = new NativeMenuItem("显示助手");
-            var quit = new NativeMenuItem("退出");
+            var show = new NativeMenuItem(ChtText.Display("显示助手"));
+            var quit = new NativeMenuItem(ChtText.Display("退出"));
             show.Click += (_, _) => Restore();
             quit.Click += (_, _) => { Restore(); RequestExit(); };
-            _tray = new TrayIcon { Icon = Icon, ToolTipText = _model.WindowTitle,
+            _tray = new TrayIcon { Icon = Icon, ToolTipText = ChtText.Display(_model.WindowTitle),
                 Menu = new NativeMenu { show, quit }, IsVisible = true };
             _tray.Clicked += (_, _) => Restore();
         }

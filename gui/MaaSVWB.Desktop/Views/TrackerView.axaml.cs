@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using MaaSVWB.Desktop.ViewModels;
+using MaaSVWB.Desktop.Services;
 
 namespace MaaSVWB.Desktop.Views;
 
@@ -34,7 +35,7 @@ public partial class TrackerView : UserControl
             return;
         var selection = await owner.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
         {
-            Title = "选择本地卡图文件夹",
+            Title = ChtText.Display("选择本地卡图文件夹"),
             AllowMultiple = false,
         });
         if (selection.FirstOrDefault()?.TryGetLocalPath() is { } path)

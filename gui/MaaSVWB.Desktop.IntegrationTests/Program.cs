@@ -64,6 +64,7 @@ internal static partial class Program
         {
             ("release upgrades and custom runtime settings", ReleaseUpgrade),
             ("desktop themes, contrast and accent changes", Appearance),
+            ("interface language selection, wording and card titles", InterfaceLanguage),
             ("desktop settings, shortcuts and daily presets", DesktopOptions),
             ("single desktop across processes and admin hand-off", SingleDesktop),
             ("settings maintenance and updates", MaintenanceTests.RunAsync),

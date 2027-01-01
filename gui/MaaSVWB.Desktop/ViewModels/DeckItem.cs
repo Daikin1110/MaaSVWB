@@ -79,5 +79,5 @@ public sealed class DeckItem
     private string SearchText { get; }
 
     public bool Matches(string query) =>
-        $"{Name}\n{Reference}\n{Entry?.Author}\n{Tagline}\n{Strategy}\n{SearchText}".Contains(query, StringComparison.OrdinalIgnoreCase);
+        ChtText.Contains($"{Name}\n{Reference}\n{Entry?.Author}\n{Tagline}\n{Strategy}\n{SearchText}", query);
 }

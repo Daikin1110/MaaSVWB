@@ -186,6 +186,24 @@
           </Border>
         </StackPanel>
       </TabItem>
+      <TabItem Header="语言">
+        <StackPanel Spacing="12">
+          <TextBlock Classes="sectionTitle" Text="语言" />
+          <Border Classes="panel">
+            <StackPanel Spacing="10">
+              <Grid ColumnDefinitions="*,210">
+                <TextBlock Text="界面与卡名" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding Preferences.Language, Mode=TwoWay}" AutomationProperties.Name="界面与卡名">
+                  <ComboBoxItem Content="跟随系统" /><ComboBoxItem Content="简体中文" /><ComboBoxItem Content="繁體中文（台灣）" />
+                </ComboBox>
+              </Grid>
+              <TextBlock Classes="hint" TextWrapping="Wrap" Text="选择后立即生效，点「保存设置」后下次启动仍会保留。" />
+              <TextBlock Classes="hint" TextWrapping="Wrap"
+                         Text="记牌器可识别简体和繁体中文版游戏，无需切换。日常、地城、解密和教程目前仅支持简体中文版游戏。" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </TabItem>
       <TabItem Header="快捷键">
         <StackPanel Spacing="12">
           <TextBlock Classes="sectionTitle" Text="快捷键" />

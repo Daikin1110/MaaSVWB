@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Avalonia.Controls.Documents;
 using Avalonia.Data.Converters;
+using MaaSVWB.Desktop.Services;
 
 namespace MaaSVWB.Desktop.Views;
 
@@ -18,11 +19,11 @@ public static partial class LogInlines
         var start = 0;
         foreach (Match match in ExceptionLine().Matches(text))
         {
-            runs.Add(new Run(text[start..match.Groups["separator"].Index] + Environment.NewLine));
-            runs.Add(new Run($"失败原因：{match.Groups["reason"].Value}") { Classes = { "failureReason" } });
+            runs.Add(new Run(ChtText.Display(text[start..match.Groups["separator"].Index]) + Environment.NewLine));
+            runs.Add(new Run(ChtText.Display($"失败原因：{match.Groups["reason"].Value}")) { Classes = { "failureReason" } });
             start = match.Index + match.Length;
         }
-        if (start < text.Length) runs.Add(new Run(text[start..]));
+        if (start < text.Length) runs.Add(new Run(ChtText.Display(text[start..])));
         return runs;
     }
 }
