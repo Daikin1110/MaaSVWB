@@ -15,6 +15,8 @@ from pathlib import Path
 from battle_engine.models import CardCatalog, CardDefinition, Target
 from battle_engine.repository import CardCatalogRepository
 
+from .cht_titles import with_cht_titles
+
 _MAX_PACK_BYTES = 32 * 1024 * 1024
 _MAX_INDEX_BYTES = 4 * 1024 * 1024
 
@@ -109,11 +111,11 @@ def load_tracker_catalog(root: Path) -> CardCatalog:
     if pack is not None or digest is not None:
         if not pack or not digest:
             raise ValueError("记牌器资源包路径和 SHA-256 必须同时提供")
-        return build_tracker_catalog(_load_pack_index(Path(pack), digest), battle.load())
+        return with_cht_titles(build_tracker_catalog(_load_pack_index(Path(pack), digest), battle.load()))
 
     path = battle.path.parent.parent / "cards" / "index.json"
     try:
         index = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"无法读取记牌器卡牌索引 {path}: {error}") from error
-    return build_tracker_catalog(index, battle.load())
+    return with_cht_titles(build_tracker_catalog(index, battle.load()))

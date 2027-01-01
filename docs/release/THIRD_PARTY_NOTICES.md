@@ -65,3 +65,9 @@ For the source of an official MaaSVWB release, download the source archive from
 in the distribution's `interface.json`.
 Source and corresponding license information for each third-party component are available
 from the upstream links above.
+
+## OpenCC
+
+`agent/battle_engine/cht_chars.py` is derived from `TSCharacters.txt` in
+[OpenCC](https://github.com/BYVoid/OpenCC), licensed under the Apache License 2.0
+(https://www.apache.org/licenses/LICENSE-2.0). Only single-character entries are kept.

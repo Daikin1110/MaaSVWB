@@ -73,3 +73,15 @@ $snap = '..\SVWBData-dev\snapshots\2026-12-27_11.11.0'
 集成测试使用独立临时目录与真实 Python 子进程，注入模拟手牌。实机验收时需另行核对中文 1280×720 和高清版的换牌、连续对局、对手出牌显示位置、手牌展开时间，以及前后手回合划分。
 
 多设备断线已在 MuMu 和独立 Android SDK 模拟器同时在线时验证。用专用 ADB 服务启动只读记牌，取得 3 帧后断开该服务到 MuMu 的连接。另一台设备仍在线，随后 4 次读取均在原设备上失败，未切换目标或发送输入。此测试覆盖模拟器的 ADB 断线，未插拔 USB 硬件。
+
+## 繁体中文客户端
+
+`agent/card_data/cht_names.py` 保存官网 Deck Portal 的繁中卡名，按卡牌 ID 对应。记牌器把它们加为别名，
+比较卡名时统一折算为简体字形，显示名称仍来自索引。新卡包上线后依次运行：
+
+```powershell
+.\.venv\Scripts\python.exe tools\sync_cht_names.py
+.\.venv\Scripts\python.exe tools\build_cht_pack.py --source cards.zip --version <高于原包的版本号> --output cards-cht.zip
+```
+
+第二条命令生成显示繁中卡名的资源包，可在已发布的桌面版中导入。日常、地城、解谜和教程仍只支持简中界面。

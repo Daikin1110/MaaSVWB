@@ -6,6 +6,7 @@ from difflib import SequenceMatcher
 from functools import cached_property, lru_cache
 from typing import Iterable
 
+from .cht_chars import TO_SIMPLIFIED
 from .models import CardCatalog, ObservedCard
 
 
@@ -13,7 +14,8 @@ _IGNORED_NAME_CHARACTERS = re.compile(r"[^0-9A-Za-z\u3400-\u9fff]")
 
 
 def normalize_card_name(value: str) -> str:
-    return _IGNORED_NAME_CHARACTERS.sub("", value).lower()
+    # OCR can mix Traditional and Simplified glyphs in one title, so fold both sides.
+    return _IGNORED_NAME_CHARACTERS.sub("", value).translate(TO_SIMPLIFIED).lower()
 
 
 class CardNameIndex:
