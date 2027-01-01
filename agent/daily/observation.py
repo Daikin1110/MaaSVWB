@@ -369,7 +369,8 @@ class Reader:
         # The Traditional client wraps this question and the menu button over two lines.
         question = "".join(w.text for w in sorted(region("dialog_text"), key=lambda w: w.center[1])
                            if 300 <= w.center[1] < 400)
-        if (has("dialog_title", "返回主界面") and re.fullmatch("要退出影之诗乐园并返回主界面吗[?？]", question)
+        leaving = "要退出影之诗乐园并返回主界面吗[?？]"
+        if (has("dialog_title", "返回主界面") and (has("dialog_text", leaving) or re.fullmatch(leaving, question))
                 and has("dialog_action", "取消") and not danger):
             return screen("park_exit", "confirm_home", unique_button(actions, {"返回主界面"}))
         if has("park_footer", "主界面菜单") and has("park_footer", "其他菜单"):

@@ -212,6 +212,17 @@ class ChtPageTests(unittest.TestCase):
             self.assertTrue(hit(name, STAGE), name)
         for name in ("识别_地城牌组决定", "识别_地城确认牌组标题"):
             self.assertTrue(hit(name, DECK_CONFIRM), name)
+        # Defeat on 2027-01-01. Zero silver proves only that the match ended.
+        result = [("RESULT", 642, 72), ("獲得銀幣 +0", 1078, 201), ("確認品項", 1100, 267), ("累計迷城銀幣", 823, 249),
+                  ("使用牌組", 745, 404), ("確認", 912, 405), ("再戰", 1110, 468), ("對戰紀錄", 742, 636), ("任務", 949, 636),
+                  ("返回迷城", 1156, 636)]
+        for name in ("识别_地城再战按钮", "识别_地城返回按钮"):
+            self.assertTrue(hit(name, result), name)
+        battle = json.loads((ROOT / "assets/resource/pipeline/battle.json").read_text(encoding="utf-8"))
+        nodes.update(battle)
+        for name in ("识别_基础战斗胜利结算", "识别_基础战斗失败结算", "识别_基础战斗异常提示"):
+            self.assertFalse(hit(name, result), name)
+        self.assertTrue(hit("识别_基础战斗胜利结算", [("獲得銀幣 +1000", 1078, 201)]))
         for rows in (STAGE, DECK_CONFIRM, DECKS):
             self.assertFalse(hit("识别_地城冲突提示", rows))
 
