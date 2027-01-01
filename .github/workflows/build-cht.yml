@@ -38,7 +38,11 @@ jobs:
           $env:MAASVWB_REQUIRE_OCR = "1"
           # Upstream 3ef3526 added attack_result to puzzle_001, which the MCP debug tool does not accept yet.
           $modules = Get-ChildItem tests/test_*.py | Where-Object BaseName -ne test_maasvwb_mcp | ForEach-Object { "tests/$($_.Name)" }
+          $env:PYTHONPATH = "tests"
           python -m unittest $modules
+          $failed = $LASTEXITCODE
+          $env:PYTHONPATH = $null
+          if ($failed -ne 0) { exit $failed }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./tools/test_gui.ps1
 
