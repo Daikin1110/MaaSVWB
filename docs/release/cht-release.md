@@ -1,10 +1,10 @@
-# v0.27.1-beta.3 · 繁體中文測試版
+# v0.27.1-beta.4 · 繁體中文測試版
 
 這是 [allenx555/MaaSVWB](https://github.com/allenx555/MaaSVWB) v0.27.1 的**非官方繁體中文修改版**，可搭配 Steam 繁體中文版《闇影詩章：凌越世界》使用。
 
 ### 下載
 
-Windows x64 請下載 `MaaSVWB-win-x86_64-v0.27.1-beta.3.zip`，完整解壓到新資料夾，執行 `MaaSVWB.exe`。
+Windows x64 請下載 `MaaSVWB-win-x86_64-v0.27.1-beta.4.zip`，完整解壓到新資料夾，執行 `MaaSVWB.exe`。
 
 ### 新增內容
 

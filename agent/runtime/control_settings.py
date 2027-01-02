@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
+from dataclasses import replace
 from typing import TYPE_CHECKING, Callable, Literal, TypeVar
 
 import numpy as np
@@ -29,6 +31,13 @@ _OPERATION = (868, 123, 84, 32)
 _OPERATION_INTERNATIONAL = (816, 123, 84, 32)
 _KEYS = (959, 238, 163, 34)
 _KEYBOARD = "键盘按键设置"
+# Steam Traditional Chinese wording, read on 2027-01-02. Both clients use the same positions.
+_TRADITIONAL = {
+    "設定": "设置", "按鍵設定": _KEYBOARD, "回合結束": "结束回合", "戰場紀錄": "对战记录",
+    "顯示卡片資訊視窗": "显示卡牌信息窗口",
+    "點擊左鍵": "单击左键", "點擊右鍵": "单击右键", "按下滑鼠中鍵": "单击滚轮", "游標自動提示": "鼠标悬停",
+    "拖曳": "拖动", "點擊": "单击", "拖曳·點擊": "拖动·单击",
+}
 _T = TypeVar("_T")
 Rect = tuple[int, int, int, int]
 
@@ -48,8 +57,10 @@ class _Settings:
 
     def _words(self, frame: np.ndarray, rect: Rect, *, line: bool = False) -> list[Word]:
         result = self.backend.recognize(_OCR, {_OCR: {"roi": list(rect), "only_rec": line}}, frame=frame)
-        return [Word.from_ocr(item.box, item.score, item.text) for item in result.all_results
-                if isinstance(item, OCRResult)] if result else []
+        words = [Word.from_ocr(item.box, item.score, item.text) for item in result.all_results
+                 if isinstance(item, OCRResult)] if result else []
+        return [replace(word, text=label) if (label := _TRADITIONAL.get(re.sub("[・•‧．]", "·", "".join(word.raw_text.split()))))
+                else word for word in words]
 
     def _line(self, frame: np.ndarray, rect: Rect) -> str:
         words = self._words(frame, rect, line=True)

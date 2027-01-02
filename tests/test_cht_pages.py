@@ -10,15 +10,21 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from maa.define import OCRResult
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
+from battle_controls import BattleControls, CardInfo, Selection  # noqa: E402
 from daily.cht_text import simplify  # noqa: E402
 from daily.observation import Reader  # noqa: E402
 from daily.planner import candidates, forced_random  # noqa: E402
 from daily.screen import Word  # noqa: E402
 from routine import Platform  # noqa: E402
+from runtime.control_settings import _Settings  # noqa: E402
 
 NAV = [("單人遊戲", 270, 684), ("對戰", 394, 684), ("競技場", 516, 684), ("主頁面", 640, 684),
        ("卡片", 763, 684), ("商店", 886, 684), ("樂園", 1009, 684)]
@@ -315,6 +321,29 @@ class ChtPageTests(unittest.TestCase):
         self.assertEqual(button(dialog("决定", .774)), (767, 631))
         self.assertIsNone(button(dialog("決定", .911, (700, 614, 62, 34))))
         self.assertIsNone(button(dialog("决定", .911, title="确认牌组")))
+
+    def test_battle_key_settings_from_live_screens(self) -> None:
+        # Regions and text read by the pinned OCR model on 2027-01-02.
+        backend = MagicMock()
+        rows = {(545, 52, 190, 40): "按鍵設定", (468, 618, 87, 37): "取消", (115, 383, 200, 34): "顯示卡片資訊視窗",
+                (115, 446, 60, 34): "選擇", (719, 257, 242, 34): "點擊右鍵", (719, 319, 242, 34): "點擊右鍵"}
+
+        def read(info, selection):
+            shown = {**rows, (719, 383, 242, 34): info, (719, 446, 242, 34): selection}
+
+            def recognize(node, override, *, frame):
+                roi = tuple(override[node]["roi"])
+                return SimpleNamespace(all_results=[OCRResult(text=shown[roi], box=roi, score=.93)])
+
+            backend.recognize.side_effect = recognize
+            return _Settings(backend).bindings(MagicMock())
+
+        for text, info in (("點擊左鍵", CardInfo.LEFT), ("長按左鍵", CardInfo.HOLD), ("按下滑鼠中鍵", CardInfo.MIDDLE),
+                           ("游標自動提示", CardInfo.HOVER)):
+            self.assertEqual(read(text, "拖曳"), BattleControls(info, Selection.DRAG))
+        self.assertEqual(read("點擊左鍵", "點擊"), BattleControls(CardInfo.LEFT, Selection.CLICK))
+        self.assertEqual(read("點擊左鍵", "拖曳・點擊"), BattleControls(CardInfo.LEFT, Selection.BOTH))
+        self.assertIsNone(read("點擊右鍵", "拖曳"))  # The same button also plays cards.
 
 
 if __name__ == "__main__":
