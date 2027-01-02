@@ -332,7 +332,8 @@ class ChtPageTests(unittest.TestCase):
             shown = {**rows, (719, 383, 242, 34): info, (719, 446, 242, 34): selection}
 
             def recognize(node, override, *, frame):
-                roi = tuple(override[node]["roi"])
+                x, y, width, height = override[node]["roi"]
+                roi = (x, y, width, height)
                 return SimpleNamespace(all_results=[OCRResult(text=shown[roi], box=roi, score=.93)])
 
             backend.recognize.side_effect = recognize
