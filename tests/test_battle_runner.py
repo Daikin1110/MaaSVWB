@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import unittest
 from dataclasses import replace
@@ -309,8 +310,10 @@ class BattleRunnerTests(unittest.TestCase):
         )
 
         expected = pipeline["识别_基础战斗玩家回合"]["expected"]
-        self.assertEqual(expected, ["结束", "結束"])
-        self.assertNotIn("回合", expected)
+        # OCR can merge both lines of the button, e.g. 回合束 on the Traditional client.
+        for text, mine in (("结束", True), ("結束", True), ("回合束", True), ("回合結", True), ("回合結束", True),
+                           ("回合", False), ("敵方", False), ("敵方回合", False), ("敵回合", False)):
+            self.assertEqual(any(re.search(pattern, text) for pattern in expected), mine, text)
 
     def test_hand_observation_expands_from_calibrated_fan_point(self) -> None:
         for hand_count in (4, 5):
