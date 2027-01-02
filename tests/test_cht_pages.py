@@ -363,6 +363,16 @@ class ExpandedHandTests(unittest.TestCase):
         backend.layout = load_layout(ROOT)
         self.assertEqual(backend.hand_cost_gems(frame), ((420, 580, True), (560, 580, False)))
 
+    def test_foliage_beside_the_fan_is_not_a_cost_gem(self):
+        """Colours and columns measured on a raw STAGE 6 frame (2027-01-02); JPEG copies hide this."""
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[555:580, 248:281] = (80, 139, 100)
+        for x in (316, 454):
+            frame[566:597, x-15:x+16] = (40, 165, 90)
+        backend = object.__new__(MaaBackend)
+        backend.layout = load_layout(ROOT)
+        self.assertEqual([gem[0] for gem in backend.hand_cost_gems(frame)], [316, 454])
+
     def test_opening_fan_is_waited_for_instead_of_clicked_again(self):
         fan = ((316, 580, True), (453, 581, True))
         states = [(), fan[:1], ((330, 590, True), (460, 590, True)), fan, fan, fan]

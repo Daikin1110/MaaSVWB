@@ -675,7 +675,8 @@ class MaaBackend:
         if frame.shape[0] < top + height + 86 or frame.shape[1] < left + width + 16:
             return ()
         b, g, r = frame[top:top+height, left:left+width, :3].astype(np.int16).transpose(2, 0, 1)
-        mask = (g > 125) & (g > r + 25) & (g > b + 50) & (r > b + 5)
+        # Foliage beside the fan (地城 STAGE 6) passes a looser blue limit and hides every card.
+        mask = (g > 125) & (g > r + 25) & (g > b + 80) & (r > b + 5)
         columns = np.flatnonzero(mask.sum(axis=0) >= 9)
         if not columns.size:
             return ()
