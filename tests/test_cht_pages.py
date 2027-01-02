@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from maa.define import OCRResult
+from maa.define import OCRResult, Rect
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -334,7 +334,7 @@ class ChtPageTests(unittest.TestCase):
             def recognize(node, override, *, frame):
                 x, y, width, height = override[node]["roi"]
                 roi = (x, y, width, height)
-                return SimpleNamespace(all_results=[OCRResult(text=shown[roi], box=roi, score=.93)])
+                return SimpleNamespace(all_results=[OCRResult(text=shown[roi], box=Rect(*roi), score=.93)])
 
             backend.recognize.side_effect = recognize
             return _Settings(backend).bindings(MagicMock())
