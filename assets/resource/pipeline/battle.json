@@ -31,11 +31,38 @@
         "threshold": 0.8
     },
     "识别_基础战斗额外能量可用": {
-        "recognition": "TemplateMatch",
-        "roi": [1060, 480, 210, 80],
-        "template": "battle/extra_energy_available.png",
-        "method": 3,
-        "threshold": 0.95
+        "recognition": "Or",
+        "any_of": [
+            {
+                "recognition": "TemplateMatch",
+                "roi": [1060, 480, 210, 80],
+                "template": "battle/extra_energy_available.png",
+                "method": 3,
+                "threshold": 0.95
+            },
+            "识别_繁中额外能量倒数样式可用"
+        ]
+    },
+    "识别_繁中额外能量倒数样式可用": {
+        "recognition": "And",
+        "all_of": [
+            {
+                "recognition": "ColorMatch",
+                "roi": [1085, 497, 40, 11],
+                "method": 4,
+                "lower": [170, 55, 0],
+                "upper": [255, 190, 70],
+                "count": 350,
+                "connected": false
+            },
+            {
+                "recognition": "OCR",
+                "roi": [1120, 492, 86, 28],
+                "expected": "^PP[+＋]1$",
+                "threshold": 0.8,
+                "only_rec": true
+            }
+        ]
     },
     "识别_基础战斗结束回合确认": {
         "recognition": "OCR",

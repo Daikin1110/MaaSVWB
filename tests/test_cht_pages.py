@@ -287,6 +287,18 @@ class ChtPageTests(unittest.TestCase):
                 for text, score, x, y in confirm["words"]]
         self.assertNotEqual(self.reader.read(paid, 1, 0.0, False).page, "login_pack_confirm")
 
+    def test_early_turn_extra_pp_button_requires_its_lit_color(self) -> None:
+        # Mean RGB of the same patch on 2027-01-02. Turns 1 to 5 add a countdown, which the template rejects.
+        nodes = json.loads((ROOT / "assets" / "resource" / "pipeline" / "battle.json").read_text(encoding="utf-8"))
+        self.assertIn("识别_繁中额外能量倒数样式可用", nodes["识别_基础战斗额外能量可用"]["any_of"])
+        color, text = nodes["识别_繁中额外能量倒数样式可用"]["all_of"]
+        self.assertTrue(re.search(text["expected"], "PP+1"))
+        for state, rgb, lit in (("available", (199, 80, 0), True), ("switched on", (254, 159, 22), True),
+                                ("used", (110, 110, 109), False), ("opponent turn", (88, 38, 0), False)):
+            with self.subTest(state):
+                inside = all(low <= c <= high for low, c, high in zip(color["lower"], rgb, color["upper"]))
+                self.assertEqual(inside, lit)
+
 
 if __name__ == "__main__":
     unittest.main()
