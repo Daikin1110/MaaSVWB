@@ -97,7 +97,8 @@ def deck_label(words: list[Word], roi: Rect, read_line: LineReader | None) -> tu
     return None
 
 
-def deck_decide_button(words: list[Word], roi: Rect, read_line: LineReader | None) -> Point | None:
+def deck_decide_button(words: list[Word], roi: Rect, read_line: LineReader | None,
+                       *, traditional: bool = False) -> Point | None:
     # A leading dot from the glow is a candidate for a clean reread only.
     matches = [w for w in words if w.text in {"决定", ".决定"}]
     if len(matches) != 1:
@@ -106,12 +107,13 @@ def deck_decide_button(words: list[Word], roi: Rect, read_line: LineReader | Non
     x, y, width, height = roi
     if not (x <= button.center[0] < x + width and y <= button.center[1] < y + height):
         return None
-    if button.text == "决定" and button.score >= .95:
+    # The glowing Traditional 決定 pulses between 0.77 and 0.99. Its exact text and position suffice.
+    centred = abs(button.center[0] - (x + width // 2)) <= 8 and abs(button.center[1] - (y + height // 2)) <= 8
+    if button.text == "决定" and (button.score >= .95 or (traditional and centred and button.score >= .70)):
         return button.center
     # The blue glow can reduce full-frame confidence. Confirm only a detected
     # label at the expected position and keep its original tap point.
-    if (not read_line or button.score < .84 or abs(button.center[0] - (x + width // 2)) > 8
-            or abs(button.center[1] - (y + height // 2)) > 8):
+    if not read_line or button.score < .84 or not centred:
         return None
     hits = read_line(roi)
     if len(hits) == 1 and hits[0].text == "决定" and .95 <= hits[0].score <= 1:

@@ -520,7 +520,8 @@ class Reader:
                     return screen("blocked")
                 if not label:
                     return screen("deck_confirm", "unavailable")
-                decide = deck_decide_button(region("deck_buttons", .45), self.regions["deck_decide"], read_line)
+                decide = deck_decide_button(region("deck_buttons", .45), self.regions["deck_decide"], read_line,
+                                            traditional=any(w.raw_text == "確認牌組" for w in all_words))
                 return screen("deck_confirm", "ready", decide, deck_name=label[0])
         if has("title", "地城试炼") and has("nav_solo", "单人模式"):
             if danger or re.search("确认|取消|关闭|注意事项|公告|维护中|重新连接", middle):

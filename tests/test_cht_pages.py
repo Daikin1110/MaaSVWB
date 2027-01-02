@@ -299,6 +299,23 @@ class ChtPageTests(unittest.TestCase):
                 inside = all(low <= c <= high for low, c, high in zip(color["lower"], rgb, color["upper"]))
                 self.assertEqual(inside, lit)
 
+    def test_glowing_decide_button_from_a_live_run(self) -> None:
+        # Text and scores from the Steam log of 2027-01-02, where this step stopped.
+        def dialog(label, score, box=(736, 614, 62, 34), title="確認牌組"):
+            return [Word.from_ocr(b, s, t) for t, s, b in (
+                (title, .999, (576, 50, 122, 32)), ("使用以下牌組進行遊玩。", .999, (510, 153, 252, 23)),
+                ("夜魔", .999, (486, 327, 92, 22)), ("取消", 1.0, (481, 615, 57, 32)), (label, score, box))]
+
+        def button(rows):
+            return self.reader.read(rows, 1, 0.0, False, solo_target="dungeon").button
+
+        self.assertEqual(button(dialog("決定", .911)), (767, 631))
+        self.assertEqual(button(dialog("决定", .926)), (767, 631))  # OCR may return the Simplified glyph.
+        self.assertIsNone(button(dialog("決定", .6)))
+        self.assertEqual(button(dialog("决定", .774)), (767, 631))
+        self.assertIsNone(button(dialog("決定", .911, (700, 614, 62, 34))))
+        self.assertIsNone(button(dialog("决定", .911, title="确认牌组")))
+
 
 if __name__ == "__main__":
     unittest.main()
