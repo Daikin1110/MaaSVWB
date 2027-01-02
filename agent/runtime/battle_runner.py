@@ -964,6 +964,7 @@ class BattleRunner:
         self._last_hand_frame = None
         for attempt in range(2):
             frame = None
+            clicked, hand_count = False, None
             if not self._hand_expanded:
                 hand_count = self.backend.read_hand_count()
                 if hand_count == 0:
@@ -971,9 +972,12 @@ class BattleRunner:
                     return ()
                 frame = self._expand_hand_for_observation(hand_count)
                 self._hand_expanded = True
+                clicked = frame is None
             if frame is None:
                 time.sleep(0.4)
                 frame = self.backend.capture_frame()
+                if clicked and isinstance(self._play_observer, CostHandObserver):
+                    frame = self._settled_fan(frame, hand_count)
             if frame is None:
                 return None
             hand = self._play_observer.read_battle_hand(frame, energy, max_cost=energy + int(extra))
@@ -993,6 +997,25 @@ class BattleRunner:
 
         LOGGER.warning("[手牌] 连续两次未确认展开，本次按观测失败重试")
         return None
+
+    def _settled_fan(self, frame, hand_count: int | None):
+        """Wait for the fan to finish opening; clicking an opening fan again folds it."""
+        previous = None
+        for _ in range(6):
+            if frame is None or self.backend.is_stopping():
+                break
+            gems = self.backend.hand_cost_gems(frame)
+            if gems and (hand_count is None or len(gems) == hand_count):
+                if previous is not None and len(previous) == len(gems) and all(
+                    abs(a[0] - b[0]) <= 2 and abs(a[1] - b[1]) <= 2 for a, b in zip(previous, gems)
+                ):
+                    break
+                previous = gems
+            else:
+                previous = None
+            time.sleep(0.15)
+            frame = self.backend.capture_frame()
+        return frame
 
     def _expand_hand_for_observation(self, hand_count: int | None) -> np.ndarray | None:
         """Single-click mode already captures a settled frame while checking for a pickup."""

@@ -691,13 +691,14 @@ class MaaBackend:
             if y > top + height - 12:
                 continue  # The smaller, folded fan sits below the cost strip.
             # A follower has both blue attack and red defence below the gem.
-            b, g, r = frame[y+30:y+98, x-16:x+16, :3].astype(np.int16).transpose(2, 0, 1)
-            attack = ((b > 100) & (b > g * 1.15) & (b > r * 1.6))[:34]
-            defence = ((r > 100) & (r > b * 1.6) & (r > g * 1.6))[34:]
+            b, g, r = frame[y+30:y+138, x-16:x+16, :3].astype(np.int16).transpose(2, 0, 1)
+            blue = (b > 100) & (b > g * 1.15) & (b > r * 1.6)
+            red = (r > 100) & (r > b * 1.6) & (r > g * 1.6)
             # Spell artwork can supply enough blue and red at the edges
             # (混沌诅咒). Both stat badges must also line up under the gem.
-            follower = all(mask.sum() >= 200 and mask[:, 11:23].sum() >= 90
-                           for mask in (attack, defence))
+            # The live Steam fan (2027-01-02) puts both badges about 40 pixels lower.
+            follower = any(all(badge.sum() >= 200 and badge[:, 11:23].sum() >= 90 for badge in badges)
+                           for badges in ((blue[:34], red[34:68]), (blue[32:66], red[70:104])))
             gems.append((x, y, follower))
         if len(gems) > 9 or any(right[0] - left[0] < 65 for left, right in zip(gems, gems[1:])):
             return ()

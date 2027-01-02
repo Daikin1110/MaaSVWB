@@ -11,8 +11,9 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+import numpy as np
 from maa.define import OCRResult, Rect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,10 @@ from daily.observation import Reader  # noqa: E402
 from daily.planner import candidates, forced_random  # noqa: E402
 from daily.screen import Word  # noqa: E402
 from routine import Platform  # noqa: E402
+from runtime.backend import MaaBackend  # noqa: E402
+from runtime.battle_runner import BattleRunner  # noqa: E402
 from runtime.control_settings import _Settings  # noqa: E402
+from runtime.paths import load_layout  # noqa: E402
 
 NAV = [("單人遊戲", 270, 684), ("對戰", 394, 684), ("競技場", 516, 684), ("主頁面", 640, 684),
        ("卡片", 763, 684), ("商店", 886, 684), ("樂園", 1009, 684)]
@@ -345,6 +349,31 @@ class ChtPageTests(unittest.TestCase):
         self.assertEqual(read("點擊左鍵", "點擊"), BattleControls(CardInfo.LEFT, Selection.CLICK))
         self.assertEqual(read("點擊左鍵", "拖曳・點擊"), BattleControls(CardInfo.LEFT, Selection.BOTH))
         self.assertIsNone(read("點擊右鍵", "拖曳"))  # The same button also plays cards.
+
+
+class ExpandedHandTests(unittest.TestCase):
+    def test_low_stat_badges_still_mark_a_follower(self):
+        """On the live Steam fan (2027-01-02) both badges sit about 40 pixels below the reference."""
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for x in (420, 560):
+            frame[570:591, x-11:x+12] = (20, 180, 80)
+        frame[648:674, 413:427] = (200, 50, 20)
+        frame[686:711, 413:427] = (20, 50, 200)
+        backend = object.__new__(MaaBackend)
+        backend.layout = load_layout(ROOT)
+        self.assertEqual(backend.hand_cost_gems(frame), ((420, 580, True), (560, 580, False)))
+
+    def test_opening_fan_is_waited_for_instead_of_clicked_again(self):
+        fan = ((316, 580, True), (453, 581, True))
+        states = [(), fan[:1], ((330, 590, True), (460, 590, True)), fan, fan, fan]
+        runner = object.__new__(BattleRunner)
+        runner.backend = MagicMock()
+        runner.backend.is_stopping.return_value = False
+        runner.backend.hand_cost_gems.side_effect = lambda frame: states[frame]
+        runner.backend.capture_frame.side_effect = range(1, 6)
+        with patch("runtime.battle_runner.time.sleep"):
+            self.assertEqual(runner._settled_fan(0, 2), 4)
+        runner.backend.tap.assert_not_called()
 
 
 if __name__ == "__main__":
