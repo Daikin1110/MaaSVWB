@@ -1,10 +1,8 @@
 """Only edges in this file can change daily pages. No generic back or centre tap."""
 from __future__ import annotations
 
-from dataclasses import replace
 import json
 from pathlib import Path
-import re
 import time
 from typing import Callable, Protocol
 
@@ -12,9 +10,8 @@ import numpy as np
 from maa.define import OCRResult
 
 from daily.menu import home_link
-from daily.observation import COMPUTER_LABELS, Point, Reader, Screen, Word
-from daily.visual import navigation_lit, tab_lit, visual_cues
-from routine import digest
+from daily.observation import Point, Reader, Screen, Word
+from daily.visual import navigation_lit, page_ocr_image, tab_lit, visual_cues
 from routine.config import Plan
 from routine.device import Blocked, Cancelled, InputBlocked, ItemBlocked, NotSubmitted, Transient
 from routine.journal import Journal
@@ -47,7 +44,7 @@ class _DailyActions:
     VERIFIED_ACTIONS = frozenset({
         "continue_session", "reconnect", "close_notice", "close_login",
         "defer_legacy_progress", "close_beginner_mission", "defer_account_link",
-        "close_special_login", "close_beginner_preview", "close_pass_intro", "close_pass_notice",
+        "close_special_login", "close_beginner_preview", "close_promotion", "close_pass_intro", "close_pass_notice",
         "home", "missions", "shop", "packs", "solo", "computer", "dungeon",
         "next_dungeon_intro", "close_dungeon_intro",
         "dungeon_first", "challenge_stage", "open_deck_list", "switch_deck_format", "select_deck", "play_dungeon",
@@ -76,10 +73,9 @@ class _DailyActions:
 
 
 class LiveScreen(_DailyActions):
-    def __init__(self, backend: MaaBackend, reader: Reader, *, client_account: Callable[[], str] | None = None):
+    def __init__(self, backend: MaaBackend, reader: Reader):
         self.backend = backend
         self.reader = reader
-        self.client_account = client_account
         self.frame = 0
 
     def _page_words(self, image: np.ndarray, line: Rect | None = None) -> list[Word]:
@@ -87,9 +83,14 @@ class LiveScreen(_DailyActions):
         if line:
             result = self.backend.recognize(node, {node: {"roi": list(line), "only_rec": True}}, frame=image)
         else:
-            result = self.backend.recognize(node, frame=image)
-        return [Word.from_ocr(r.box, r.score, r.text)
-                for r in result.all_results if isinstance(r, OCRResult)] if result else []
+            result = self.backend.recognize(node, frame=page_ocr_image(image, self.reader))
+        if not result:
+            return []
+        # A missed line cannot confirm a button. Keep the text so a conflicting
+        # crop can still veto a split deck name.
+        matched = line is None or result.hit
+        return [Word.from_ocr(r.box, r.score if matched else 0, r.text)
+                for r in result.all_results if isinstance(r, OCRResult)]
 
     def _lit(self, image: np.ndarray, key: str) -> bool:
         return tab_lit(image, self.reader, key)
@@ -107,20 +108,8 @@ class LiveScreen(_DailyActions):
         captured = time.monotonic()
         words = self._page_words(image)
         cues = visual_cues(image, self.reader, words)
-
-        def read_menu(labels: list[Word]) -> Screen:
-            return self.reader.read(labels, self.frame, captured, True, cues=cues, solo_target=target,
-                                    read_line=lambda roi: self._page_words(image, roi))
-
-        page = read_menu(words)
-        if target == "dungeon" and solo and page.page == "unknown":
-            confirmed = self._confirm_computer_label(image, words)
-            if confirmed:
-                page = read_menu([*words, confirmed])
-        account = self._solo_account(image, words, page.account)
-        if account is None:
-            return None
-        page = replace(page, account=account)
+        page = self.reader.read(words, self.frame, captured, True, cues=cues, solo_target=target,
+                                read_line=lambda roi: self._page_words(image, roi))
         branch = "computer" if target == "dungeon" else "guide"
         if solo and page.page == target == "dungeon":
             return page
@@ -149,100 +138,9 @@ class LiveScreen(_DailyActions):
         cues = visual_cues(image, self.reader, words)
         screen = self.reader.read(words, self.frame, captured, nav_lit, active, cues,
                                   read_line=lambda roi: self._page_words(image, roi))
-        if self.reader.international:
-            if self.client_account is None or not (account := self.client_account()):
-                raise Blocked("缺少有效的国际服登录会话，停止输入。")
-        else:
-            account = self._windows_account(image, words, screen.account) if self.reader.windows_hd else screen.account
-        if screen.page == "unknown" and account and nav_lit and self._lit(image, "nav_solo"):
-            confirmed = self._confirm_computer_label(image, words)
-            if confirmed:
-                screen = self.reader.read([*words, confirmed], self.frame, captured, nav_lit, active, cues)
-        if screen.page == "unknown" and account:
+        if screen.page == "unknown":
             screen = home_link(self.reader, screen, words, lambda key: self._lit(image, key)) or screen
-        if self.reader.windows_hd:
-            # Use validated session evidence, never a number found in full-frame OCR.
-            return replace(screen, account=account)
-        if not screen.account and (screen.page.startswith("park") or screen.page in {
-                "gift_box", "free_pass", "reward_receipt", "legacy_progress", "beginner_mission"}):
-            # Light plaza backgrounds can truncate the ID detected by full-frame OCR.
-            # Re-read the badge from this exact frame, never reuse a cached account.
-            node = "识别_日常页面"
-            badge = self.backend.recognize(node, {
-                node: {"roi": list(self.reader.regions["account_badge"]), "only_rec": True}
-            }, frame=image)
-            if badge:
-                words.extend(Word.from_ocr(r.box, r.score, r.text)
-                             for r in badge.all_results if isinstance(r, OCRResult))
-                screen = self.reader.read(words, self.frame, captured, nav_lit, active, cues,
-                                          read_line=lambda roi: self._page_words(image, roi))
         return screen
-
-    def _solo_account(self, image: np.ndarray, words: list[Word], existing: str) -> str | None:
-        if self.reader.international:
-            return ""  # The foreground guard verifies the store session before input.
-        if self.reader.windows_hd:
-            return self._windows_account(image, words, existing)
-
-        # Android can misread the same digit on successive frames when the
-        # detector joins the version and ID. Check the ID alone at two heights.
-        x, y, w, h = self.reader.regions["account"]
-        lines = [word.text for word in words if "ID" in word.text
-                 and x <= word.center[0] < x + w and y <= word.center[1] < y + h]
-        if len(lines) != 1 or not re.fullmatch(r"Ver[0-9.]+ID[0-9]{12}", lines[0]):
-            return existing
-        badge = self.reader.regions["account_badge"]
-        account = self._badge_account(image, badge)
-        if not account or account == existing:
-            return existing
-        # Require both crops to override a conflicting or low-confidence line.
-        taller = (badge[0], y, badge[2], h)
-        return account if self._badge_account(image, taller) == account else None
-
-    def _badge_account(self, image: np.ndarray, region: Rect) -> str:
-        node = "识别_日常页面"
-        badge = self.backend.recognize(node, {
-            node: {"roi": list(region), "only_rec": True}
-        }, frame=image)
-        if not badge or not badge.hit or len(badge.all_results) != 1:
-            return ""
-        hit = badge.all_results[0]
-        if not isinstance(hit, OCRResult) or not 0.95 <= hit.score <= 1:
-            return ""
-        match = re.fullmatch(r"ID\s*([0-9]{12})", hit.text.strip())
-        return digest(match[1]) if match else ""
-
-    def _windows_account(self, image: np.ndarray, words: list[Word], existing: str) -> str:
-        region = self.reader.regions["account_badge"]
-        account = self._badge_account(image, region)
-        if not account or (existing and existing != account):
-            return ""
-        x, y, w, h = region
-        for word in words:
-            if (x <= word.center[0] < x + w and y <= word.center[1] < y + h and word.score >= 0.95
-                    and (other := re.search(r"([0-9]{12})$", word.text)) and digest(other[1]) != account):
-                return ""
-        return account
-
-    def _confirm_computer_label(self, image: np.ndarray, words: list[Word]) -> Word | None:
-        # The animated solo tile often reads as 电脑對战 below the button threshold.
-        # Re-read only its text line, keeping the original detection as the tap point.
-        candidates = [word for word in words if word.text in COMPUTER_LABELS]
-        if len(candidates) != 1 or not 0.84 <= candidates[0].score < 0.95:
-            return None
-        cx, cy = candidates[0].center
-        x, y, w, h = self.reader.regions["computer"]
-        if abs(cx - (x + w // 2)) > 8 or not y + 16 <= cy <= y + h - 16:
-            return None
-        node = "识别_日常页面"
-        detail = self.backend.recognize(node, {node: {"roi": [x, cy - 16, w, 32], "only_rec": True}}, frame=image)
-        if not detail or not detail.hit or len(detail.all_results) != 1:
-            return None
-        hit = detail.all_results[0]
-        if isinstance(hit, OCRResult) and hit.score >= 0.95:
-            word = Word.from_ocr((cx, cy, 0, 0), hit.score, hit.text)
-            return word if word.text in COMPUTER_LABELS else None
-        return None
 
     def tap(self, action: str, point: Point) -> bool:
         self.validate(action, point)
@@ -265,16 +163,15 @@ class LiveScreen(_DailyActions):
 
 class Replay(_DailyActions):
     """Each step lasts until its expected input. No Controller or ADB access."""
-    def __init__(self, reader: Reader, steps: list[dict], *, client_account: str = ""):
+    def __init__(self, reader: Reader, steps: list[dict]):
         self.reader = reader
-        self.client_account = client_account
         self.steps = list(steps)
         self.frame = 0
         self.actions: list[str] = []
 
     @classmethod
-    def load(cls, reader: Reader, path: Path, *, client_account: str = "") -> Replay:
-        return cls(reader, json.loads(path.read_text(encoding="utf-8-sig"))["steps"], client_account=client_account)
+    def load(cls, reader: Reader, path: Path) -> Replay:
+        return cls(reader, json.loads(path.read_text(encoding="utf-8-sig"))["steps"])
 
     def read(self) -> Screen:
         self.frame += 1
@@ -286,23 +183,6 @@ class Replay(_DailyActions):
                                   step.get("park_card_active", False), frozenset(step.get("cues", ())))
         if screen.page == "unknown" and step["nav_lit"] and step.get("active_tab"):
             screen = home_link(self.reader, screen, words, lambda key: key == step["active_tab"]) or screen
-        if self.reader.international:
-            if not self.client_account:
-                raise Blocked("国际服回放缺少模拟账号")
-            return replace(screen, account=self.client_account)
-        if self.reader.windows_hd:
-            # Older shared samples supply the ID in the Android corner. New HD
-            # captures carry the same labelled badge at the top right.
-            x, y, w, h = self.reader.regions["account_badge"]
-            badges = [word for word in words if x <= word.center[0] < x+w and y <= word.center[1] < y+h]
-            if badges:
-                match = re.fullmatch(r"ID([0-9]{12})", badges[0].text)
-                if len(badges) != 1 or badges[0].score < 0.95 or not match:
-                    raise Blocked("高清版回放账号标识不明确")
-                account = digest(match[1])
-                if screen.account and account != screen.account:
-                    raise Blocked("高清版回放账号标识冲突")
-                return replace(screen, account=account)
         return screen
 
     def tap(self, action: str, point: Point) -> bool:
@@ -333,6 +213,7 @@ class Navigator:
         "pass_intro": ("close_pass_intro", 1),
         "pass_notice": ("close_pass_notice", 1),
         "beginner_preview": ("close_beginner_preview", 1),
+        "promotion": ("close_promotion", 3),
         "legacy_progress": ("defer_legacy_progress", 1),
         "beginner_mission": ("close_beginner_mission", 3),
         "account_link": ("defer_account_link", 1),
@@ -361,6 +242,11 @@ class Navigator:
     def remaining_seconds(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
 
+    @property
+    def session_confirmed(self) -> bool:
+        # A popup or a loading frame alone cannot establish a daily session.
+        return not self._first_page
+
     def check(self) -> None:
         if self.stopped() or self.io.stopping():
             raise Cancelled()
@@ -375,24 +261,21 @@ class Navigator:
             seconds -= 0.1
 
     def _resume(self, screen: Screen) -> None:
-        # Only session controls can be used while the account badge is hidden.
-        # No previous game input is replayed, even on a successful reconnect.
+        # Never replay a previous game input after reconnecting.
         if screen.page == "title":
-            if not self.starting or self.title_sent or self.journal.account:
+            if not self.starting or self.title_sent or self.session_confirmed:
                 raise Blocked("请手动进入游戏，未重复点击标题页")
             self.title_sent = True
             action = "continue_session"
         elif screen.page == "reconnect":
             if self.reconnects >= self.retries:
                 raise Blocked("重连次数已用完，请检查网络")
-            if not (self.starting or screen.account or self.journal.account):
-                raise Blocked("无法核对游戏账号，未尝试重连")
+            if not (self.starting or self.session_confirmed):
+                raise Blocked("尚未确认游戏会话，未尝试重连")
             self.reconnects += 1
             action = "reconnect"
         else:
             raise Blocked("未知登录状态")
-        if screen.account:
-            self.journal.bind_active(screen.account)
         self.check()
         if not screen.button or time.monotonic() - screen.captured > 4 or not self.io.supports(action):
             raise Blocked("登录或重连按钮不明确，未操作")
@@ -401,12 +284,13 @@ class Navigator:
             raise Blocked("登录或重连输入结果未确认")
         self.pause(3)
 
-    def observe(self, pages: set[str] | None = None, *, extra_reads: int = 0, status: str | None = None) -> Screen:
+    def observe(self, pages: set[str] | None = None, *, extra_reads: int = 0, status: str | None = None,
+                returning_home: bool = False) -> Screen:
         previous = None
         remaining = 2 + self.retries * 2 + extra_reads
         wait_until = time.monotonic() + 120 if self.starting else 0
         read_failures = 0
-        dismissed: dict[str, int] = {}
+        dismissed: dict[str, list[str]] = {}
         # Also cap the number of frames for offline replays with a virtual wait.
         while remaining > 0 or (remaining > -200 and time.monotonic() < wait_until):
             if previous:
@@ -426,29 +310,34 @@ class Navigator:
             remaining -= 1
             if current.page == "blocked":
                 raise Blocked(current.status or "检测到验证、消费或异常弹窗")
-            if current.account and self.journal.account and current.account != self.journal.account:
-                raise Blocked("账号已变化，停止输入")
-            stable = previous and previous.agrees_with(current) and current.frame > previous.frame
+            # Progress OCR can fluctuate around .95 while all three missions
+            # agree. Only leaving via the fixed home tab is independent of it.
+            stable = (previous and current.frame > previous.frame and previous.agrees_with(
+                current, leaving_missions=returning_home and current.page == "missions"))
+            if stable and self._first_page and (current.is_reward_receipt or current.page == "pack_animation"):
+                raise Blocked("检测到本轮开始前的奖励画面，请先手动核对结果并返回主页")
             if stable and current.page == "park_setup":
-                # A first visit hides the account badge. Only stopping is safe.
+                # First-time setup needs the user's choices.
                 self.last_frame = 0
                 raise ParkSetupRequired(current.frame, restricted=current.status == "restricted")
             if stable and current.page in self.DISMISSIBLE:
                 action, limit = self.DISMISSIBLE[current.page]
-                used = dismissed.get(current.page, 0)
-                if used >= limit:
-                    raise Blocked("弹窗未关闭，未重复点击")
+                # Several promotions can appear in sequence. Never retry one
+                # whose title and destination we already closed.
+                seen = dismissed.setdefault(current.page, [])
+                if current.page == "promotion" and current.status in seen:
+                    raise Blocked("同一宣传弹窗再次出现，未重复点击")
+                if len(seen) >= limit:
+                    raise Blocked("已达到宣传弹窗关闭次数上限" if current.page == "promotion" else "弹窗未关闭，未重复点击")
                 if (not current.button or time.monotonic() - current.captured > 4
                         or not self.io.supports(action)):
                     raise Blocked("弹窗按钮不明确或已过期，未操作")
-                if current.account:
-                    self.journal.bind_active(current.account)
                 self.check()
                 self.last_frame = 0
                 if not self.io.tap(action, current.button):
                     self.check()
                     raise Blocked("弹窗关闭输入结果未确认")
-                dismissed[current.page] = used + 1
+                seen.append(current.status)
                 previous = None
                 remaining = 2 + self.retries * 2 + extra_reads
                 if self.starting:
@@ -462,9 +351,8 @@ class Navigator:
                     remaining = 2 + self.retries * 2 + extra_reads
                     wait_until = max(wait_until, time.monotonic() + 15)
                     continue
-            elif (stable and current.account and current.page != "unknown" and current.status != "loading"
+            elif (stable and current.page != "unknown" and current.status != "loading"
                   and (pages is None or current.page in pages) and (status is None or current.status == status)):
-                self.journal.bind_active(current.account)
                 self.last_frame = current.frame
                 self.starting = False
                 first, self._first_page = self._first_page, False
@@ -490,8 +378,8 @@ class Navigator:
 
     def _check_screen(self, screen: Screen) -> None:
         self.check()
-        if not screen.account or screen.account != self.journal.account or time.monotonic() - screen.captured > 4:
-            raise Blocked("缺少有效的新画面或账号已变化")
+        if not self.session_confirmed or time.monotonic() - screen.captured > 4:
+            raise Blocked("缺少有效的新画面")
 
     def _check_observed(self, screen: Screen) -> None:
         self._check_screen(screen)
@@ -530,7 +418,7 @@ class Navigator:
                   evidence: dict | None, before_start: Callable[[], str] | None) -> bool:
         previous = self.journal.action_started
         attempt = None
-        # Only the reservation and a cheap guard belong under the shared write lock.
+        # Roll back the reservation if the last guard fails before the frame recheck.
         with self.journal.preparing():
             if operation:
                 self.journal.reserve(operation, screen.frame, evidence=evidence)
@@ -538,14 +426,13 @@ class Navigator:
                 attempt = before_start()
             self._check_screen(screen)
 
-        # The account lock still protects this run. A crash after commit leaves
-        # a pending record. Only an unsubmitted request can be undone.
+        # Never repeat a potentially submitted input during this run.
         submitting = False
         try:
             self._check_screen(screen)
             current = self.io.read()
             if current.frame <= screen.frame or not screen.agrees_with(current):
-                raise Blocked("登记后画面、按钮或账号已变化，未发送输入")
+                raise Blocked("登记后画面或按钮已变化，未发送输入")
             self._check_screen(screen)
             submitting = True
             sent = self.io.tap(action, point)
@@ -571,7 +458,9 @@ class Navigator:
         return confirm
 
     def goto(self, target: str) -> Screen:
-        current = self.observe()
+        # Every route out of Missions goes through the fixed Home tab, even
+        # when the destination is Solo. A mission scan still needs strict OCR.
+        current = self.observe(returning_home=target != "missions")
         for _ in range(7):
             if current.page == target:
                 return current

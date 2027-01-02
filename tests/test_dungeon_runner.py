@@ -157,21 +157,20 @@ class DungeonRunnerTests(unittest.TestCase):
         self.assertEqual(self.backend.tap.call_args_list, [call(640, 400), call(930, 530), call(766, 629)])
         self.battle.run.assert_called_once()
 
-    def _auto(self, pages, *, series="unlimited", name="快梦", wins=1, error="", fallback=""):
+    def _auto(self, pages, *, series="unlimited", name="快梦", wins=1, error="", fallback="", platform=Platform.STEAM):
         # Feed each selector frame twice through the real OCR reader, CLI and Maa callback.
-        with patch.object(sys, "argv", ["runner", "--platform", "steam", "--task", "dungeon", "--execute",
+        with patch.object(sys, "argv", ["runner", "--platform", platform.value, "--task", "dungeon", "--execute",
                                       "--deck-format", series, f"--deck-name={name}", "--battle-count", str(wins)]):
             entry, _, overrides = task_entry(parse_args(), None, None)
         request = overrides[entry]["custom_action_param"]
         self.assertEqual(request, {"deck_format": series, "deck_name": name, "battle_count": wins})
         action = ExecuteDungeon()
         action.lease = DeviceLease("offline")
-        action.lease.platform = Platform.STEAM
-        action.lease.client_account = lambda: "test-account"
+        action.lease.platform = platform
         argv = MagicMock(node_name=entry, custom_action_param=json.dumps(request))
         backend = self.backend
         backend.reset_mock()
-        backend.menu_reader = Reader(PROJECT_ROOT / "assets/resource/layouts/daily.json", platform=Platform.STEAM)
+        backend.menu_reader = Reader(PROJECT_ROOT / "assets/resource/layouts/daily.json", platform=platform)
         frames = [np.zeros((720, 1280, 3), dtype=np.uint8) for _ in pages]
         samples = {id(frame): page for frame, page in zip(frames, pages)}
         backend.capture_frame.side_effect = ["selected", *(f for frame in frames for f in (frame, frame)),
@@ -218,6 +217,15 @@ class DungeonRunnerTests(unittest.TestCase):
             if fallback:
                 self.assertIn(f"没有可用的无限制「快梦」，已自动改选{fallback}", selection.call_args_list[0].args[1])
             return battle.policy.profile.id
+
+    def test_cn_can_select_deck_without_id_but_rejects_purchase_prompts(self):
+        for platform in (Platform.ANDROID, Platform.WINDOWS):
+            with self.subTest(platform=platform):
+                grid = deck_grid("无限制1", word(640, 358, "快梦"))
+                self.assertEqual(self._auto([grid, deck_dialog("快梦")], platform=platform), "aggro_nightmare")
+                unsafe = deck_grid("无限制1", word(640, 358, "所需水晶：100"))
+                self._auto([unsafe], name="", platform=platform, error="选牌时检测到异常提示")
+                self.backend.tap.assert_called_once_with(930, 530)
 
     def test_shared_deck_falls_back_from_missing_or_incomplete_default_and_reuses_real_policy(self):
         wizard = word(274, 358, "巫师(2)")
@@ -281,6 +289,31 @@ class DungeonRunnerTests(unittest.TestCase):
         self.assertEqual(self.backend.tap.call_args_list[1].args, (640, 358))
         self.assertEqual(self._auto([grid, deck_dialog("梦")], name="梦"), "default_midrange")
         self.assertEqual(self.backend.tap.call_args_list[1].args, (274, 358))
+
+    def test_split_class_name_still_requires_an_agreeing_confirmation(self):
+        left, right = word(265, 356, "梦", .9999), word(279, 357, "魔", .9608)
+        roi = (228, 347, 92, 22)
+        grid = dict(deck_grid("无限制1", right, left, word(639, 319, "新牌组")),
+                    lines={roi: [word(274, 358, "梦魔", .7566)]})
+        for name in ("梦魔", "梦魇"):
+            self.assertEqual(self._auto([grid, deck_dialog(name)], name=""), "default_midrange")
+            self.assertEqual([c.args for c in self.backend.tap.call_args_list],
+                             [(930, 530), (274, 358), (766, 629)])
+        self._auto([grid, deck_dialog("精灵")], name="", error="不一致")
+        empty = deck_grid("指定系列1", word(274, 319, "新牌组"))
+        for bad in (
+            dict(grid, lines={roi: [word(274, 358, "梦 魔")]}),
+            deck_grid("无限制1", left, word(279, 366, "魔")),
+            deck_grid("无限制1", left, word(279, 357, "魔", .93)),
+            deck_grid("无限制1", left, word(269, 357, "魔")),
+            deck_grid("无限制1", left, word(289, 357, "魔")),
+            deck_grid("无限制1", left, right, word(308, 357, "(2)")),
+            deck_grid("无限制1", left, right, word(272, 320, "缺卡")),
+            deck_grid("无限制1", word(265, 356, "快"), word(279, 357, "梦")),
+        ):
+            with self.subTest(grid=bad):
+                self._auto([bad, empty], name="", error="均未识别到可用牌组")
+                self.assertEqual([c.args for c in self.backend.tap.call_args_list], [(930, 530), (294, 184)])
 
     def test_shared_deck_requires_a_clean_reread_for_a_leading_dot_on_decide(self):
         grid = deck_grid("无限制1", word(640, 358, "快梦"))

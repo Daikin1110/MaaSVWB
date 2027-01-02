@@ -407,14 +407,18 @@ class WindowsStartupTests(unittest.TestCase):
         with patch.object(sys, "argv", ["run", "--platform", "windows", "--probe-launcher"]), \
                 patch.object(runner, "configure_utf8_stdio"), patch.object(hd.Toolkit, "init_option"), \
                 patch.object(launcher, "find_launcher", return_value=LAUNCHER), \
-                patch.object(launcher, "start_once") as check, patch.object(hd, "integrity_level", side_effect=[8192, 12288]), \
+                patch.object(launcher, "start_once") as check, patch.object(hd, "integrity_level") as level, \
                 patch.object(launcher, "acquire") as start, patch.object(runner, "choose_device") as adb, \
                 patch.object(runner, "emit_event") as emit:
+            level.side_effect = [8192, 12288, 12288, 12288]
+            self.assertEqual(runner.main(), 3)
+            check.assert_not_called()
+            self.assertIn("请以管理员身份重启助手", emit.call_args.args[1])
+            self.assertIn("Runner 8192，目标 12288", emit.call_args.args[1])
             self.assertEqual(runner.main(), 0)
             self.assertFalse(check.call_args.kwargs["click"])
             self.assertFalse(check.call_args.kwargs["foreground"])
-            self.assertIn("仅可读取", emit.call_args.args[1])
-            self.assertIn("Runner 8192，目标 12288", emit.call_args.args[1])
+            self.assertEqual(emit.call_args.kwargs["scene"], "启动器")
             start.assert_not_called()
             adb.assert_not_called()
 
@@ -639,7 +643,7 @@ class WindowsStartupTests(unittest.TestCase):
             tap = Mock()
             self.assertTrue(ready.wait_for_daily(Mock(side_effect=frames), tap, running, Mock(), True))
             self.assertEqual([c.args[0] for c in tap.call_args_list], [(639, 643), (637, 533)])
-            home = ready.Scene(ready.READY, page="home", account="same")
+            home = ready.Scene(ready.READY, page="home")
             self.assertFalse(ready.wait_for_daily(Mock(side_effect=[home, home]), tap, running, Mock(), False))
             self.assertEqual(tap.call_count, 2)
 

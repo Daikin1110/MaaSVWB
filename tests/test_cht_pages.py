@@ -273,6 +273,20 @@ class ChtPageTests(unittest.TestCase):
         for text in ("確認購買", "消費", "支付", "鑽石", "兌換券", "階級對戰", "隨機對戰"):
             self.assertRegex(simplify(text), "购买|消费|支付|钻石|卡包券|阶位|随机")
 
+    def test_daily_reset_pages_from_live_screenshots(self) -> None:
+        # Text, scores and centres read by the pinned OCR model on 2027-01-02.
+        pages = json.loads((ROOT / "tests" / "fixtures" / "cht_daily_pages.json").read_text(encoding="utf-8"))
+        for name, page in pages.items():
+            with self.subTest(name):
+                rows = [Word.from_ocr((x, y, 0, 0), score, text) for text, score, x, y in page["words"]]
+                seen = self.reader.read(rows, 1, 0.0, page["nav"], cues=frozenset(page["cues"]))
+                self.assertEqual([seen.page, seen.status, list(seen.button) if seen.button else None], page["want"])
+        # A paid confirmation in the same place must never look free.
+        confirm = pages["confirm"]
+        paid = [Word.from_ocr((x, y, 0, 0), score, text.replace("免費購買1包", "消費500購買1包"))
+                for text, score, x, y in confirm["words"]]
+        self.assertNotEqual(self.reader.read(paid, 1, 0.0, False).page, "login_pack_confirm")
+
 
 if __name__ == "__main__":
     unittest.main()

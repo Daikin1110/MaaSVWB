@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 from threading import Lock
 
+from battle_controls import controls
 from routine import Platform, digest
 
 
@@ -78,7 +79,7 @@ class DeviceLease:
         self.device = device
         self.platform = Platform.ANDROID
         self.pointer_guard: PointerGuard | None = None
-        self.client_account: Callable[[], str] | None = None
+        self.check_store: Callable[[], None] | None = None
         self._active = True
         self._revocation = Lock()
         self._using = Lock()
@@ -93,12 +94,14 @@ class DeviceLease:
         try:
             if not self._active:
                 raise Blocked("设备会话已结束")
-            # Maa may run callbacks on another thread. Scope both values to the loan.
+            # Maa may run callbacks on another thread. Scope settings to the loan.
             client = _platform.set(self.platform)
             token = _pointer_guard.set(self.pointer_guard)
+            settings = controls.set(None)
             try:
                 yield self.device
             finally:
+                controls.reset(settings)
                 _pointer_guard.reset(token)
                 _platform.reset(client)
         finally:

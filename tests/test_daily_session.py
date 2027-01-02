@@ -11,6 +11,7 @@ from test_daily import ROOT, DailyReplayCase, step, word
 from daily.observation import Reader
 from daily.screen import Word
 from daily.session import ACCOUNT_LINK, BLOCKED, READY, RECONNECT, TITLE, Scene, boot_scene
+from daily.visual import visual_cues
 from routine import Platform
 from routine.device import Blocked, Cancelled, Transient
 from routine.journal import Journal
@@ -76,7 +77,100 @@ def beginner_preview() -> dict:
     ], lit=False), point=(1174, 71))
 
 
+def promotion_image() -> np.ndarray:
+    image = np.zeros((720, 1280, 3), dtype=np.uint8)
+    for dy in range(-10, 11):
+        for x in (1175 - dy, 1175 + dy):
+            image[72 + dy, x-2:x+3] = (165, 218, 240)
+    image[127:129, 100:1180] = image[564:566, 100:1180] = (110, 135, 144)
+    image[617:654, 526:752] = (195, 145, 20)
+    return image
+
+
+def promotion_rows(name="限定卡背套装", link="装饰商店"):
+    return [word(638, 71, name), word(1174, 71, "X", .817), word(640, 165, "限时登场！"),
+            word(640, 532, "敬请期待！"), word(638, 634, link, .97)]
+
+
 class SessionTests(DailyReplayCase):
+    def test_promotion_handoff_and_dismissal_use_the_visual_cross_only(self):
+        image = promotion_image()
+        first = promotion_rows()
+        second = promotion_rows("共玩影之诗庆典", "共玩影之诗庆典")
+        del second[1]  # OCR missed the icon, but both strokes are visible.
+        frames = []
+        for rows in (first, second):
+            words = [Word.from_ocr(*row) for row in rows]
+            for platform in (Platform.WINDOWS, Platform.STEAM, Platform.EPIC):
+                reader = Reader(ROOT / "assets/resource/layouts/daily.json", platform=platform)
+                scene = windows_ready.classify(words, image, reader)
+                self.assertEqual((scene.name, scene.page, scene.button), (READY, "promotion", None))
+            frames.append(dict(ocr=rows, nav_lit=False, cues=visual_cues(image, self.reader, words),
+                               expect="close_promotion", point=(1174, 72)))
+        a, b = frames
+        self.assertFalse(Replay(self.reader, [a]).read().agrees_with(Replay(self.reader, [b]).read()))
+        full = [word(x, 325, "完成") for x in (471, 779, 1088)]
+        _, io = self.play("scan_missions", [title(), a, b, step("home", "missions"),
+                                            step("missions", "home", full), step("home")], auto_start=True)
+        self.assertEqual(io.actions, ["continue_session", "close_promotion", "close_promotion", "missions", "home"])
+        _, io = self.play("login_rewards", [a, a], code=3)
+        self.assertEqual(io.actions, ["close_promotion"])
+        other = [dict(a, ocr=promotion_rows(name)) for name in ("春日活动", "周末活动")]
+        _, io = self.play("login_rewards", [a, b, *other], code=3)
+        self.assertEqual(io.actions, ["close_promotion"] * 3)
+
+    def test_promotion_requires_intact_cross_banner_and_single_button(self):
+        rows = promotion_rows()
+        words = [Word.from_ocr(*row) for row in rows]
+        for part in ("cross", "one_stroke", "top", "bottom", "button", "second_button", "navigation"):
+            with self.subTest(part=part):
+                image = promotion_image()
+                if part in ("cross", "one_stroke"):
+                    image[46:98, 1148:1200] = 0
+                    if part == "one_stroke":
+                        for dy in range(-10, 11):
+                            image[72 + dy, 1171+dy:1179+dy] = 255
+                elif part == "top":
+                    image[127:129] = 0
+                elif part == "bottom":
+                    image[564:566] = 0
+                elif part == "button":
+                    image[617:654] = 0
+                elif part == "second_button":
+                    image[617:654, 250:460] = (195, 145, 20)
+                else:
+                    image[665:690, 590:690] = 255
+                self.assertNotEqual(windows_ready.classify(words, image, self.reader).name, READY)
+
+    def test_promotion_does_not_mask_other_dialogs_or_ambiguous_controls(self):
+        rows = promotion_rows()
+        samples = [rows[1:], rows[:-1], rows + [word(1175, 72, "×")], rows + [word(440, 636, "详情")],
+                   rows[:-1] + [word(760, 634, "前往活动")], rows[:-1] + [word(638, 634, "确定")]]
+        for text in ("确认购买", "消耗钻石", "退出", "取消", "是否领取奖励", "安全验证", "用户协议", "发生错误"):
+            samples.append(rows + [word(640, 315, text)])
+        for sample in samples:
+            with self.subTest(sample=sample):
+                popup = dict(ocr=sample, nav_lit=False, cues=["promotion"])
+                self.assertIsNone(Replay(self.reader, [popup]).read().button)
+
+    def test_known_promotion_captions_cannot_exempt_other_prompts(self):
+        for title, link, text, x, y in (
+            ("欧丝正在发放新年红包", "影之诗乐园", "去影之诗乐园领取新年红包吧！", 640, 463),
+            ("赠送牌组庆典", "庆典一览", "举办期间：第12弹维护前", 1061, 539),
+        ):
+            rows = promotion_rows(title, link)
+            caption = word(x, y, text)
+            popup = dict(nav_lit=False, cues=["promotion"], ocr=rows + [caption],
+                         expect="close_promotion", point=(1174, 72))
+            _, io = self.play("login_rewards", [popup, step("home")], code=2)
+            self.assertEqual(io.actions, ["close_promotion"])
+            for extra in ("领取", "是否领取奖励", "维护", "系统维护中", "购买", "确认"):
+                blocked = dict(popup, ocr=rows + [caption, word(640, 370, extra)])
+                self.assertEqual(Replay(self.reader, [blocked]).read().page, "blocked")
+            for other in (promotion_rows("其他活动", link) + [caption], promotion_rows(title, "详情") + [caption],
+                          rows + [word(640, 370, text)], rows + [caption, caption], rows + [word(x, y, text, .7)]):
+                self.assertEqual(Replay(self.reader, [dict(popup, ocr=other)]).read().page, "blocked")
+
     def test_beginner_preview_after_login_uses_only_the_header_close(self):
         preview = beginner_preview()
         _, io = self.play("login_rewards", [special_login_popup(), preview, step("home")], code=2)
@@ -113,7 +207,7 @@ class SessionTests(DailyReplayCase):
         popup = special_login_popup()
         stamp = word(532, 310, "已领取", 0.99)
         stamped = dict(popup, ocr=popup["ocr"] + [stamp])
-        screen = Replay(reader, [stamped], client_account="test").read()
+        screen = Replay(reader, [stamped]).read()
         self.assertEqual((screen.page, screen.button), ("special_login", (639, 570)))
         self.assertIsNone(Replay(self.reader, [stamped]).read().button)
         for added in ([word(532, 310, "领取")], [word(532, 310, "已领取", 0.8)],
@@ -122,7 +216,24 @@ class SessionTests(DailyReplayCase):
                       [stamp, word(700, 336, "确认购买")]):
             with self.subTest(added=added):
                 sample = dict(popup, ocr=popup["ocr"] + added)
-                self.assertIsNone(Replay(reader, [sample], client_account="test").read().button)
+                self.assertIsNone(Replay(reader, [sample]).read().button)
+
+    def test_hd_startup_excludes_id_from_full_frame_ocr(self):
+        image = np.full((720, 1280, 3), 255, dtype=np.uint8)
+        controller = Mock()
+        controller.post_screencap.return_value.wait.return_value.get.return_value = image
+        window = Mock(platform=Platform.WINDOWS)
+        words = [Word.from_ocr(*row) for row in step("home")["ocr"]]
+        observe = windows_ready.scene_reader(ROOT, window, controller, tasker=Mock())
+        with (patch("runtime.windows_ready.hd.check_window"), patch("runtime.windows_ready.windows_hdr.require_sdr"),
+              patch("runtime.windows_ready.hd.login_window", return_value=False),
+              patch("runtime.windows_ready.hd.valid_frame", return_value=True),
+              patch("runtime.windows_ready.words_on_screen", return_value=words) as recognize):
+            scene = observe()
+        self.assertEqual(scene, Scene(READY, page="home"))
+        recognize.assert_called_once()
+        self.assertFalse(recognize.call_args.args[1][:10, 1192:].any())
+        self.assertTrue((image == 255).all())
 
     def test_windows_special_login_rechecks_stamps_on_the_same_frame(self):
         reader = Reader(ROOT / "assets/resource/layouts/daily.json", platform=Platform.WINDOWS)
@@ -133,14 +244,14 @@ class SessionTests(DailyReplayCase):
         backend.capture_frame.return_value = image
 
         def recognize(node, override=None, *, frame):
-            self.assertIs(frame, image)
             if not override:
+                np.testing.assert_array_equal(frame, image)
                 return Mock(all_results=[OCRResult(*row) for row in rows])
+            self.assertIs(frame, image)
             self.assertTrue(override[node]["only_rec"])
             roi = tuple(override[node]["roi"])
-            label = "ID 000000000001" if roi == reader.regions["account_badge"] else "已领取"
-            self.assertIn(roi, stamps | {reader.regions["account_badge"]})
-            return Mock(hit=True, all_results=[OCRResult(Rect(*roi), .96, label)])
+            self.assertIn(roi, stamps)
+            return Mock(hit=True, all_results=[OCRResult(Rect(*roi), .96, "已领取")])
 
         backend.recognize.side_effect = recognize
         result = LiveScreen(backend, reader).read()
@@ -215,7 +326,7 @@ class SessionTests(DailyReplayCase):
         _, io = self.play("scan_missions", [popup, legacy_popup()], code=3)
         self.assertEqual(io.actions, ["defer_legacy_progress"])
 
-    def test_safe_popup_is_a_session_control_before_the_badge_is_readable(self):
+    def test_safe_popup_is_a_session_control_before_the_home_page(self):
         popup = dict(ocr=[
             word(640, 210, "是否检测怀旧服进度?"),
             word(640, 310, "检测后，可以依据怀旧服进度和收藏内容获得奖励。"),
@@ -243,6 +354,25 @@ class SessionTests(DailyReplayCase):
         scene = windows_ready.classify(words, image, reader)
         self.assertEqual((scene.name, scene.page, scene.button), (READY, "park_setup", None))
 
+    @patch("runtime.windows_ready.pause")
+    def test_windows_hands_old_pack_result_to_daily_for_manual_review_without_clicking(self, _pause):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame = step("pack_result", lit=False)
+        words = [Word.from_ocr(*entry) for entry in frame["ocr"]]
+        for platform in (Platform.WINDOWS, Platform.STEAM, Platform.EPIC):
+            with self.subTest(platform=platform):
+                self.use_store(platform)
+                scene = windows_ready.classify(words, image, self.reader)
+                self.assertEqual((scene.name, scene.page), (READY, "pack_result"))
+                tap = Mock()
+                self.assertFalse(windows_ready.wait_for_daily(Mock(side_effect=[scene, scene]), tap,
+                                                              lambda: False, Mock(), False))
+                tap.assert_not_called()
+                run, io = self.play("daily_free_pack", [frame], code=3)
+                self.assertIn("手动核对结果", run.reason)
+                self.assertEqual(io.actions, [])
+                self.assertEqual(windows_ready.classify(words[:-1], image, self.reader).name, windows_ready.UNKNOWN)
+
     def test_windows_pack_handoff_requires_isolated_hint_and_complete_skip_icon(self):
         reader = Reader(ROOT / "assets/resource/layouts/daily.json", platform=Platform.STEAM)
         image = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -264,7 +394,7 @@ class SessionTests(DailyReplayCase):
     def test_windows_startup_defers_steam_account_link_once_before_title(self, _pause):
         link = Scene(ACCOUNT_LINK, (509, 556), page="稍后设置")
         title = Scene(TITLE, (641, 647))
-        ready = Scene(READY, page="home", account="active")
+        ready = Scene(READY, page="home")
         tap = Mock(return_value=True)
         observe = Mock(side_effect=[link, link, title, title, ready, ready])
         self.assertFalse(windows_ready.wait_for_daily(observe, tap, lambda: False, Mock(), False))
@@ -333,16 +463,16 @@ class SessionTests(DailyReplayCase):
         loading = dict(frame, ocr=labels + [word(639, 376, "正在加载")])
         self.assertEqual(Replay(self.reader, [loading]).read().page, "unknown")
 
-    def test_reconnect_does_not_replay_navigation_or_accept_a_different_account(self):
+    def test_reconnect_requires_a_confirmed_session_and_does_not_replay_navigation(self):
         dialog = step("home", "reconnect", reconnect(), lit=False)
         full = [word(x, 325, "完成") for x in (471, 779, 1088)]
         _, io = self.play("scan_missions", [step("home", "missions"), dialog, step("missions", "home", full),
                                            step("home")])
         self.assertEqual(io.actions, ["missions", "reconnect", "home"])
-        _, io = self.play("scan_missions", [dialog, step("home", account="000000000002")], code=3)
-        self.assertEqual(io.actions, ["reconnect"])
-        _, io = self.play("scan_missions", [dialog] * 3, code=3)
-        self.assertEqual(io.actions, ["reconnect"] * 2)
+        _, io = self.play("scan_missions", [dialog], code=3)
+        self.assertEqual(io.actions, [])
+        _, io = self.play("scan_missions", [step("home", "missions"), *([dialog] * 3)], code=3)
+        self.assertEqual(io.actions, ["missions", "reconnect", "reconnect"])
 
     def test_sensitive_or_ambiguous_dialogs_are_never_tapped(self):
         for text in ["扫码登录", "用户协议", "验证码", "切换账号", "确认购买", "维护中", "领取", "取消", "重试"]:

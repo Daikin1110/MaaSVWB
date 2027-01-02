@@ -13,7 +13,7 @@ from daily.reward_pages import pass_entry, read_rewards
 from daily.screen import DIALOG_DANGER, LineReader, Mission, Point, Screen, Word, unique_button
 from daily.session import ACCOUNT_LINK, DOWNLOAD, OPTIMIZE, RECONNECT, TITLE, boot_scene
 from routine import Platform, digest
-from solution_engine.layout import BoardLayout
+from solution_engine.layout import BoardLayout, Rect
 
 COMPUTER_LABELS = {"电脑对战", "电脑對战"}
 _PACK_CONFLICT = re.compile("取消|确认|确定|支付|消费|消耗|充值|钻石|水晶|金币|卢比|卡包券|收费|付费|扣除|花费|点券")
@@ -25,6 +25,39 @@ BEGINNER_DISMISS_LABELS = {
     "好的", "关闭", "關閉", "下一页", "下一頁", "下一步", "知道了", "我知道了",
     "确定", "確定", "继续", "繼續",
 }
+
+
+def _promotion_text(words: list[Word], titles: list[Word], links: list[Word]) -> str:
+    # These captions are printed inside the artwork. Keep scanning everything
+    # else, including any separate claim button or maintenance notice.
+    captions = {
+        ("欧丝正在发放新年红包", "影之诗乐园"): ("去影之诗乐园领取新年红包吧！", 640, 463),
+        ("赠送牌组庆典", "庆典一览"): ("举办期间：第12弹维护前", 1061, 539),
+    }
+    panel = [w for w in words if w.score >= .45 and 45 <= w.center[1] < 665]
+    if len(titles) == len(links) == 1 and (caption := captions.get((titles[0].text, links[0].text))):
+        text, x, y = caption
+        matches = [w for w in panel if w.text == text and w.score >= .9
+                   and abs(w.center[0] - x) <= 16 and abs(w.center[1] - y) <= 10]
+        if len(matches) == 1:
+            panel.remove(matches[0])
+    return "".join(w.text for w in panel)
+
+
+def _reread_computer_button(words: list[Word], roi: Rect, read_line: LineReader) -> Point | None:
+    # The animated tile can read as 电脑對战. Confirm the text without moving
+    # the tap point to the centre of the (wider) recognition crop.
+    candidates = [word for word in words if word.text in COMPUTER_LABELS]
+    if len(candidates) != 1 or not .84 <= candidates[0].score < .95:
+        return None
+    cx, cy = candidates[0].center
+    x, y, width, height = roi
+    if abs(cx - (x + width // 2)) > 8 or not y + 16 <= cy <= y + height - 16:
+        return None
+    hits = read_line((x, cy - 16, width, 32))
+    if len(hits) == 1 and hits[0].text in COMPUTER_LABELS and .95 <= hits[0].score <= 1:
+        return cx, cy
+    return None
 
 
 def read_mission(words: list[Word]) -> Mission:
@@ -51,7 +84,9 @@ def read_mission(words: list[Word]) -> Mission:
             or w in amounts or w in vials
         )]
     confidence = min((w.score for w in words), default=0)
-    text = [w.text for w in words]
+    # The glow of the challenge button sometimes adds a leading dot. Keep
+    # the original score and never strip punctuation from a mission title.
+    text = ["挑战" if w.text == ".挑战" and 445 <= w.center[1] <= 480 else w.text for w in words]
     if text == ["完成"]:
         return Mission("完成", "complete", confidence=confidence)
     if text in (["已领取"], ["已领取奖励"]):
@@ -184,19 +219,19 @@ class Reader:
     def __init__(self, layout: Path, *, platform: Platform = Platform.ANDROID) -> None:
         self.platform = Platform(platform)
         self.layout = BoardLayout.load(layout)
-        if self.platform.pc:
-            # Keep the platform-specific identity and stage checks in code. Never
-            # fall back to an Android input region if a required PC crop is missing.
+        self.ocr_mask: Rect | None = None
+        if self.platform == Platform.ANDROID:
+            self.ocr_mask = self.layout.region("android_ocr_mask")
+        else:
+            # PC clients must never fall back to Android stage regions.
             pc = BoardLayout.load(layout.with_name("daily_pc.json"))
-            for key in ("account_badge", "floor", "shifted_stage_1", "shifted_stage_clear", "shifted_stage_3",
+            if self.platform == Platform.WINDOWS:
+                self.ocr_mask = pc.region("hd_ocr_mask")
+            for key in ("floor", "shifted_stage_1", "shifted_stage_clear", "shifted_stage_3",
                         "dungeon_challenge", "floor_row"):
                 self.layout.regions[key] = pc.region(key)
         self.regions = self.layout.regions
         self.points = self.layout.fixed
-
-    @property
-    def windows_hd(self) -> bool:
-        return self.platform.pc
 
     @property
     def international(self) -> bool:
@@ -218,12 +253,9 @@ class Reader:
         def reread(key: str) -> list[Word]:
             return read_line(self.regions[key]) if read_line else []
 
-        ids = [m[1] for w in region("account", 0.95) if (m := re.search(r"ID(\d{12})$", w.text))]
-        account = digest(ids[0]) if len(ids) == 1 else ""
-
         def screen(page: str, status: str = "", button: Point | None = None,
                    missions: tuple[Mission, ...] = (), *, deck_name: str = "") -> Screen:
-            return Screen(page, frame, captured, account, missions, status, button, deck_name=deck_name)
+            return Screen(page, frame, captured, missions=missions, status=status, button=button, deck_name=deck_name)
 
         session = boot_scene(all_words, platform=self.platform)
         if session:
@@ -236,7 +268,31 @@ class Reader:
             if session.name in (DOWNLOAD, OPTIMIZE):
                 return screen("startup", "loading")
             return screen("blocked", session.name)
+        if "promotion" in cues:
+            # The image verifies the X even when OCR misses it. Reject competing
+            # controls and any prompt layered over the promotional panel.
+            titles = region("promotion_title", .45)
+            icons = region("promotion_close", .45)
+            links = region("promotion_footer", .45)
+            text = _promotion_text(all_words, titles, links)
+            if (nav_lit or DIALOG_DANGER.search(text) or _PACK_CONFLICT.search(text)
+                    or re.search("账号|登录|验证|是否|同意|退出|决定|领取|兑换|提示|重试|维护|关闭|错误|异常|失败", text)
+                    or len(icons) > 1 or (icons and icons[0].text not in {"X", "x", "×", "✕"})
+                    or len(links) > 1 or (links and links[0].text in BEGINNER_DISMISS_LABELS)):
+                return screen("blocked", "无法确认宣传弹窗可安全关闭，请手动检查")
+            if any(len(row) != 1 or row[0].score < .9 or len(row[0].text) < 2
+                   or abs(row[0].center[0] - 640) > 45 for row in (titles, links)):
+                return screen("unknown", "loading")
+            x, y, width, height = self.regions["promotion_close"]
+            # Include the changing copy in the two-frame comparison without
+            # putting raw screen text into the observed state.
+            identity = digest(f"{titles[0].text}\n{links[0].text}")
+            return screen("promotion", identity, (x + width // 2, y + height // 2))
         dialog_words = region("dialog_text", 0.5) + region("dialog_action", 0.5)
+        if has("deck_title", "获得卡牌"):
+            # The Traditional shop behind this receipt advertises 內含…特殊兌換券！ Only that banner is ignored.
+            dialog_words = [w for w in dialog_words
+                            if not re.fullmatch("(?:内含.{0,8})?特殊卡包券[!！]", w.text)]
         middle = "".join(w.text for w in dialog_words)
         danger = DIALOG_DANGER.search(middle)
         actions = region("dialog_action", 0.45)
@@ -268,7 +324,7 @@ class Reader:
         if has("dialog_title", "新手任务") and has("dialog_title", "完成任务[，,]获得虹卡吧[!！]"):
             # The blue footer opens the mission list. Only the X in the
             # same header as the title dismisses this promotional panel.
-            icons = region("beginner_preview_close", 0.45)
+            icons = region("promotion_close", 0.45)
             if (nav_lit or danger or re.search("取消|确认|确定|领取|退出|充值", middle)
                     or not has("panel_footer", "新手任务")
                     or not has("dialog_action", "完成所有任务可获得1套卡牌套装和价值5包卡包的奖励[!！]")
@@ -340,7 +396,7 @@ class Reader:
                 status, point = "unknown", None
             board = read_board(region, self.regions, cues)
             options = [(card.key, card.point) for card in board.cards if card.point and board.find(card.key)]
-            return Screen("park_tasks", frame, captured, account, status=status, button=point,
+            return Screen("park_tasks", frame, captured, status=status, button=point,
                           options=tuple(options), park=board)
         if (nav_lit and has("title", "影之诗乐园") and has("nav_park", "乐园")
                 and has("nav_home", "主界面") and has("park_lobby_header", "广场一览")
@@ -401,7 +457,7 @@ class Reader:
             # Flashes from the book can illuminate all four navigation crops.
             # On a restart require the actual skip icon and an isolated hint.
             isolated = all(w.score < .7 or len(w.text) < 2 or re.fullmatch("心?点击心?", w.text)
-                           or re.search(r"ID\d{12}$", w.text) for w in all_words)
+                           for w in all_words)
             status = "skip_verified" if "pack_skip" in cues and isolated else "skip"
             return screen("pack_animation", status, self.points["skip_pack_animation"])
         if not nav_lit and has("deck_title", "获得卡牌"):
@@ -454,7 +510,7 @@ class Reader:
                     return screen("blocked")
                 tabs = (("unlimited", unique_button(region("deck_unlimited"), {"无限制", "無限制"})),
                         ("ranked", unique_button(region("deck_ranked"), {"指定系列"})))
-                return Screen("deck_choice", frame, captured, account, status=current,
+                return Screen("deck_choice", frame, captured, status=current,
                               deck_tabs=tuple((key, point) for key, point in tabs if point),
                               options=options)
             if (has("deck_title", "确认牌组") and has("dialog_text", "使用以下牌组进行对战。?")
@@ -478,7 +534,7 @@ class Reader:
 
             # Standalone trials use the current floor. Daily missions require floor one.
             if solo_target == "dungeon":
-                if not has("floor_row" if self.windows_hd else "floor", r"第\d+[层層]"):
+                if not has("floor_row" if self.platform.pc else "floor", r"第\d+[层層]"):
                     return unselected()
             elif not has("floor", "第1层"):
                 return unselected()
@@ -488,11 +544,11 @@ class Reader:
             if nav_lit and len(first) == 1 and not has("first_stage", ".*解锁.*"):
                 # The tap point is fixed. Compare the actual label across frames
                 # so entering the crop during a drag does not look like a stop.
-                return Screen("dungeon", frame, captured, account, status="ready", button=self.points["dungeon_first"],
+                return Screen("dungeon", frame, captured, status="ready", button=self.points["dungeon_first"],
                               dungeon_row=(("关卡1", first[0].center),))
             # Closing the stage panel can leave the list scrolled. The old
             # centre point now lies on locked stage 2.
-            if (nav_lit and not self.windows_hd and not re.search("通关奖励|挑战", middle)
+            if (nav_lit and not self.platform.pc and not re.search("通关奖励|挑战", middle)
                     and len([w for w in all_words if re.fullmatch(r"关卡\d+", w.text)]) == 3
                     and unique_button(region("shifted_stage_lock"), {"完成上一关卡后解锁"})
                     and unique_button(region("shifted_stage_2"), {"关卡2"})
@@ -501,14 +557,14 @@ class Reader:
                 return screen("dungeon", "ready", left)
             # A cleared stage can scroll to the left, leaving stage 2 in
             # the normal stage-1 slot. Use only the verified first label.
-            if self.windows_hd and nav_lit and not re.search("解锁|通关奖励|挑战", middle):
+            if self.platform.pc and nav_lit and not re.search("解锁|通关奖励|挑战", middle):
                 stages = [word for word in all_words if re.fullmatch(r"关卡\d+", word.text)]
                 if (len(stages) == 3 and has("shifted_stage_clear", "完成")
                         and unique_button(region("first_stage"), {"关卡2"})
                         and unique_button(region("shifted_stage_3"), {"关卡3"})
                         and (left := unique_button(region("shifted_stage_1"), {"关卡1"}))):
                     return screen("dungeon", "ready", left)
-            if self.windows_hd and nav_lit and solo_target == "dungeon" and not re.search("通关奖励|挑战", middle):
+            if self.platform.pc and nav_lit and solo_target == "dungeon" and not re.search("通关奖励|挑战", middle):
                 if current := _current_stage(all_words):
                     return screen("dungeon", "ready", current)
             return unselected()
@@ -542,11 +598,23 @@ class Reader:
                 or re.search(r"确认|取消|关闭|注意事项|登录奖励|点击空白|公告|维护中|重新连接", middle)):
             return screen("unknown")
         home = has("level", "收藏等级") and has("pass", "对战通行证.*")
+        solo = has("title", "单人模式")
+        computer_menu = has("title", "电脑[对對]战")
+        missions = ()
+        if has("title", "任务") and has("regular", "常规|一般") and has("refresh", "离下一个任务更新还有.*"):
+            missions = tuple(read_mission(region(f"mission_{i}", 0)) for i in range(1, 4))
         if not has("nav_shop", "商店"):
-            # At 1152x648 the detector can split 商店 or leave only 店. A
-            # fragment is never enough without the complete same-frame crop.
+            # A partial tab is not evidence of a menu. Require independent
+            # landmarks and the complete label on this frame.
+            daily_menu = (home or ((solo or computer_menu) and "solo_tab_lit" in cues)) and not danger
+            if missions and "home_tab_lit" in cues:
+                # Exclude only the coin preview verified on that mission card.
+                previews = {w for i, mission in enumerate(missions, 1) if mission.coins is not None
+                            for w in region(f"mission_{i}", .95)
+                            if 340 <= w.center[1] <= 410 and w.text == f"{mission.coins}金币"}
+                daily_menu = not DIALOG_DANGER.search("".join(w.text for w in dialog_words if w not in previews))
             shop = [w.text for w in sorted(region("nav_shop", 0), key=lambda w: w.center[0])]
-            if (not (solo_target or (home and not danger))
+            if (not (solo_target or daily_menu)
                     or shop not in ([], ["商"], ["店"], ["商店"], ["商", "店"])
                     or not unique_button(region("nav_home"), {"主界面"})
                     or not unique_button(region("nav_solo"), {"单人模式"})):
@@ -558,28 +626,30 @@ class Reader:
             if danger or not has("nav_solo", "单人模式"):
                 return screen("unknown")
             if solo_target in {"puzzle", "tutorial"}:
-                if has("title", "单人模式"):
+                if solo:
                     return screen("solo", "guide", unique_button(region("battle_guide"), {"对战指南", "對戰指南"}))
                 if has("title", "[对對][战戰]指南"):
                     labels = ({"盘面解谜", "盘面解密", "盤面解謎", "盤面解密"} if solo_target == "puzzle"
                               else {"对战教程", "對戰教程"})
                     return screen("guide", solo_target, unique_button(region(solo_target + "_option"), labels))
-        if has("title", "任务") and has("regular", "常规|一般") and has("refresh", "离下一个任务更新还有.*"):
-            missions = tuple(read_mission(region(f"mission_{i}", 0)) for i in range(1, 4))
+        if missions:
             return screen("missions", missions=missions)
-        if has("title", "单人模式") and not danger:
-            computer = unique_button(region("computer"), COMPUTER_LABELS)
-            if computer and has("nav_solo", "单人模式"):
-                return screen("solo", "computer", computer)
+        if solo and not danger:
             options = []
             for key, labels in (("practice", {"练习", "练习对战"}), ("quest", {"单人任务", "Quest"}),
                                 ("dungeon", {"地城试炼"})):
                 point = unique_button(region("solo_options"), labels)
                 if point:
                     options.append((key, point))
+            if has("nav_solo", "单人模式"):
+                computer = unique_button(region("computer"), COMPUTER_LABELS)
+                if not computer and not options and read_line and "solo_tab_lit" in cues:
+                    computer = _reread_computer_button(all_words, self.regions["computer"], read_line)
+                if computer:
+                    return screen("solo", "computer", computer)
             if options:
-                return Screen("solo", frame, captured, account, options=tuple(options))
-        if has("title", "电脑[对對]战") and has("nav_solo", "单人模式") and not danger:
+                return Screen("solo", frame, captured, options=tuple(options))
+        if computer_menu and has("nav_solo", "单人模式") and not danger:
             return screen("computer", "dungeon", unique_button(region("dungeon_option"), {"地城试炼"}))
         if has("title", "商店") and has("shop_packs", "购买卡包") and has("cosmetics", "装饰商店"):
             return screen("shop")
@@ -609,5 +679,5 @@ class Reader:
                 options.append(("gift_box", self.points["open_gift_box"]))
             if point := pass_entry(region("pass", .45), read_line):
                 options.append(("free_pass", point))
-            return Screen("home", frame, captured, account, options=tuple(options))
+            return Screen("home", frame, captured, options=tuple(options))
         return screen("unknown")

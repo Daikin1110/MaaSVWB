@@ -32,7 +32,8 @@ from maa.toolkit import Toolkit  # noqa: E402
 from actions.device_action import DeviceAction  # noqa: E402
 
 from daily.observation import Reader  # noqa: E402
-from routine import Platform, digest  # noqa: E402
+from daily.visual import page_ocr_image  # noqa: E402
+from routine import Platform  # noqa: E402
 from routine.batch import batch_plan  # noqa: E402
 from routine.schedule import Schedule  # noqa: E402
 from routine.scheduled import execute_slot  # noqa: E402
@@ -58,7 +59,7 @@ from runtime.session import (  # noqa: E402
 )
 from runtime.windows_resolution import check_client_size, verify_input_area  # noqa: E402
 from runtime.windows_foreground import foreground_lock, restore_game  # noqa: E402
-from runtime.windows_epic import EpicSession  # noqa: E402
+from runtime.windows_epic import require_epic_game  # noqa: E402
 from runtime.windows_steam import SteamSession  # noqa: E402
 from runtime import windows_hdr, windows_launcher, windows_login, windows_ready  # noqa: E402
 from runtime.windows_hd import (  # noqa: E402
@@ -108,16 +109,25 @@ def save_screenshot(controller, *, save: bool = True, platform: Platform = Platf
     return width, height
 
 
+def probe_input_allowed(window: GameWindow) -> bool:
+    """Check the same integrity levels as execution without attempting any input."""
+    if restriction := input_restriction(window):
+        emit_event("window_probe", f"请以管理员身份重启助手{restriction}", state="blocked")
+        return False
+    return True
+
+
 def probe_windows_ocr(controller, window: GameWindow) -> tuple[int, str]:
     if login_window(window):
         return 0, windows_ready.NETEASE_LOGIN
     tasker = create_tasker(PROJECT_ROOT, controller, extra_actions={})
     image = controller.cached_image
-    words = windows_ready.words_on_screen(tasker, image)
+    reader = Reader(find_resource_root(PROJECT_ROOT) / "layouts" / "daily.json", platform=window.platform)
+    words = windows_ready.words_on_screen(tasker, page_ocr_image(image, reader))
     if login_window(window):
         return 0, windows_ready.NETEASE_LOGIN
-    reader = Reader(find_resource_root(PROJECT_ROOT) / "layouts" / "daily.json", platform=window.platform)
-    scene = windows_ready.classify(words, image, reader)
+    scene = windows_ready.classify(words, image, reader,
+                                   read_line=lambda roi: windows_ready.words_on_screen(tasker, image, roi))
     # Keep raw identifiers, account names and login text out of the event stream.
     return len(words), scene.name
 
@@ -242,7 +252,7 @@ def replay_daily(plan: Plan, path: Path, platform: Platform = Platform.ANDROID) 
 
     platform = Platform(platform)
     reader = Reader(find_resource_root(PROJECT_ROOT) / "layouts" / "daily.json", platform=platform)
-    io = Replay.load(reader, path, client_account=digest(f"replay/{platform.value}") if platform.international else "")
+    io = Replay.load(reader, path)
     with tempfile.TemporaryDirectory() as directory, closing(
             Journal(platform.folder(Path(directory)), plan, "replay", platform=platform)) as journal:
         run = RoutineRunner(plan, journal, lambda: False, replay=True)
@@ -368,9 +378,10 @@ def _run(args: argparse.Namespace) -> int:
         target = windows_launcher.find_launcher()
         if target is None:
             raise RuntimeError("未找到官方启动器。若已打开游戏，请刷新窗口。")
+        if not probe_input_allowed(target):
+            return 3
         windows_launcher.start_once(PROJECT_ROOT, target, click=False, foreground=False, stopped=lambda: False)
-        hint = input_restriction(target)
-        emit_event("window_probe", f"启动器 · 已识别开始游戏按钮{hint}", scene="启动器")
+        emit_event("window_probe", "启动器 · 已识别开始游戏按钮", scene="启动器")
         return 0
     if args.list_windows:
         matches = game_windows(platform=platform)
@@ -442,14 +453,14 @@ def _run(args: argparse.Namespace) -> int:
             return run.finish(False)
 
 
-def store_session(platform: Platform) -> Callable[[int], str]:
-    """Pin the account across an update. Only the game PID may change."""
+def store_guard(platform: Platform) -> Callable[[int], None]:
+    """Validate the selected game even if an update replaces its window."""
     if platform == Platform.EPIC:
-        return EpicSession().check
+        return require_epic_game
     if platform == Platform.STEAM:
         session = SteamSession()
         return lambda _pid: session.check()
-    raise ValueError("仅国际服使用商店账号。")
+    raise ValueError("仅国际服需要检查商店进程。")
 
 
 def run_windows_daily(args: argparse.Namespace, plan: Plan, folder: Path, stop_event: threading.Event,
@@ -468,16 +479,16 @@ def run_windows_daily(args: argparse.Namespace, plan: Plan, folder: Path, stop_e
                 status(f"正在查找{config.platform.label}游戏窗口")
                 window, started = windows_launcher.acquire(PROJECT_ROOT, config, args.hwnd, args.window_pid, stopped)
                 login = None if config.platform.international else windows_login.SavedLogin(PROJECT_ROOT, stopped, status)
-                account_check = store_session(config.platform) if config.platform.international else None
+                guard = store_guard(config.platform) if config.platform.international else None
                 for attempt in range(2):
                     with device_lock(folder, window.address) as lease:
                         windows_launcher.check_stop(stopped)
                         windows_hdr.require_sdr(window, report=True)
                         if window.platform != config.platform:
                             raise Blocked("游戏窗口与启动方式不符，已停止任务。")
-                        if account_check:
-                            lease.client_account = partial(account_check, window.pid)
-                            lease.client_account()
+                        if guard:
+                            lease.check_store = partial(guard, window.pid)
+                            lease.check_store()
                         if not input_allowed(window):
                             if window.platform.international:
                                 raise Blocked(f"无法确认{window.platform.label} 游戏的输入权限，请检查助手与游戏进程的权限级别。")
@@ -636,11 +647,13 @@ def run_device(args: argparse.Namespace, device, solution_id: str | None, stop_e
         raise RuntimeError("游戏窗口与所选客户端不符，请重新连接。")
     for_input = requests_input(args) and not observe_only
     if window is not None:
+        if not args.execute and not probe_input_allowed(window):
+            return 3
         windows_hdr.require_sdr(window, report=prepared is None)
         if for_input and platform.international and lease is not None:
-            if lease.client_account is None:
-                lease.client_account = partial(store_session(platform), window.pid)
-            lease.client_account()
+            if lease.check_store is None:
+                lease.check_store = partial(store_guard(platform), window.pid)
+            lease.check_store()
 
         def stopped() -> bool:
             return ((lease is not None and lease.revoked) or stop_event.is_set()
@@ -676,7 +689,6 @@ def run_device(args: argparse.Namespace, device, solution_id: str | None, stop_e
             check_window(window)
             width, height = screenshot_size
             hint = "，请调整为 16:9" if screenshot_size != REFERENCE_RESOLUTION else ""
-            hint += input_restriction(window)
             detail = "" if scene == windows_ready.NETEASE_LOGIN else f" · OCR {count} 处文字"
             emit_event("window_probe", f"{scene} · {width}×{height}{detail}{hint}",
                        text_count=count, scene=scene)
@@ -732,9 +744,6 @@ def run_device(args: argparse.Namespace, device, solution_id: str | None, stop_e
             if lease.pointer_guard:
                 lease.pointer_guard()
             input_size = verify_input_area(window, controller, stop_event.is_set)
-            print("PC 鼠标模式 · 悬停显示卡牌信息，拖动选择。请保持游戏内对应设置。", flush=True)
-        elif for_input:
-            print("安卓触屏模式 · 点按显示卡牌信息，滑动出牌。", flush=True)
         print(f"即将执行: {args.task} / {display_target}")
         emit_event("run", f"即将执行：{args.task} / {display_target}", state="starting")
         # Do not let a stop be consumed before submission and then start a new
